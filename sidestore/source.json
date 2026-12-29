@@ -15,7 +15,7 @@
       "category": "entertainment",
       "versions": [
         {
-          "version": "0.1.0",
+          "version": "0.1.1",
           "date": "2026-12-29",
           "localizedDescription": "Initial release with Meta Wearables DAT 1.2.0, Sendspin audio sink, Music Assistant WebSocket client, and hands-free voice commands.",
           "downloadURL": "https://github.com/imduffy15/glassma/releases/latest/download/GlassMA.ipa",
