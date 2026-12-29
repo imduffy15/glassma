@@ -9,6 +9,12 @@ public protocol WebSocketConnection: Sendable {
     func send(_ message: WebSocketMessage) async throws
     func receive() async throws -> WebSocketMessage
     func close(reason: String) async
+    /// Round-trips a protocol-level ping; throws when the peer is gone.
+    func ping() async throws
+}
+
+public extension WebSocketConnection {
+    func ping() async throws {}
 }
 
 public protocol WebSocketFactory: Sendable {
@@ -33,12 +39,88 @@ public enum TransportError: Error, LocalizedError, Sendable {
     }
 }
 
+/// Exponential backoff between reconnect attempts, in seconds.
+public struct ReconnectPolicy: Sendable {
+    public let baseDelay: Double
+    public let maxDelay: Double
+
+    public init(baseDelay: Double = 1, maxDelay: Double = 30) {
+        self.baseDelay = baseDelay
+        self.maxDelay = maxDelay
+    }
+
+    func sleep(attempt: Int) async throws {
+        let delay = min(maxDelay, baseDelay * pow(2, Double(min(attempt, 10))))
+        try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+    }
+}
+
+extension WebSocketConnection {
+    /// Runs `work`, closing the socket if it takes too long. Closing makes a blocked `receive()` throw.
+    func withDeadline<T>(
+        _ seconds: Double,
+        waitingFor what: String,
+        isolation: isolated (any Actor)? = #isolation,
+        _ work: () async throws -> T
+    ) async throws -> T {
+        let expired = Flag()
+        let watchdog = Task { [self] in
+            try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            expired.set()
+            await close(reason: "timeout")
+        }
+        defer { watchdog.cancel() }
+        do {
+            return try await work()
+        } catch {
+            throw expired.isSet ? TransportError.timeout(what) : error
+        }
+    }
+}
+
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
+}
+
+/// Turns low-level socket errors into text a listener can act on.
+public enum ConnectionErrorText {
+    public static func describe(_ error: Error) -> String {
+        if case TransportError.timeout = error { return "The server didn't respond" }
+        if case TransportError.closed = error { return "Connection lost" }
+        let ns = error as NSError
+        if ns.domain == NSPOSIXErrorDomain { return "Connection lost" }
+        #if canImport(Darwin)
+        if ns.domain == NSURLErrorDomain {
+            switch ns.code {
+            case NSURLErrorNotConnectedToInternet: return "You're offline"
+            case NSURLErrorNetworkConnectionLost: return "Connection lost"
+            case NSURLErrorTimedOut: return "The server didn't respond"
+            case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed: return "Server address not found"
+            case NSURLErrorCannotConnectToHost: return "Can't reach the server"
+            case NSURLErrorBadServerResponse: return "No Music Assistant server at this address"
+            case NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateHasBadDate,
+                 NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasUnknownRoot,
+                 NSURLErrorServerCertificateNotYetValid:
+                return "The server's certificate isn't trusted"
+            default: break
+            }
+        }
+        #endif
+        return error.localizedDescription
+    }
+}
+
 #if canImport(Darwin)
 public final class URLSessionWebSocketConnection: WebSocketConnection, @unchecked Sendable {
     private let task: URLSessionWebSocketTask
 
     public init(task: URLSessionWebSocketTask) {
         self.task = task
+        // The 1 MiB default is too small for a large library or player list.
+        task.maximumMessageSize = 64 * 1024 * 1024
         self.task.resume()
     }
 
@@ -63,6 +145,29 @@ public final class URLSessionWebSocketConnection: WebSocketConnection, @unchecke
 
     public func close(reason: String) async {
         task.cancel(with: .normalClosure, reason: reason.data(using: .utf8))
+    }
+
+    public func ping() async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            // URLSession may call the handler twice when the task dies mid-ping.
+            let once = ResumeOnce(cont)
+            task.sendPing { error in once.resume(error) }
+        }
+    }
+}
+
+private final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Error>?
+
+    init(_ continuation: CheckedContinuation<Void, Error>) { self.continuation = continuation }
+
+    func resume(_ error: Error?) {
+        let pending = lock.withLock {
+            defer { continuation = nil }
+            return continuation
+        }
+        if let error { pending?.resume(throwing: error) } else { pending?.resume() }
     }
 }
 

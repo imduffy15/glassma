@@ -1,6 +1,9 @@
 import Foundation
+import GlassesKit
 import GlassMACore
+import Network
 import Observation
+import UIKit
 
 @Observable
 @MainActor
@@ -10,13 +13,17 @@ final class GlassMACoordinator {
     let musicAssistant: MusicAssistantClient
     let sendspin: SendspinClient
     let audioEngine: SendspinAudioEngine
-    let wearables: WearablesManager
+    let glasses: GlassesManager
 
     var settings: GlassMASettings
     var maSnapshot = MusicAssistantSnapshot()
     var sendspinState = SendspinState()
     var audioStatus = AudioOutputStatus()
     var nowPlaying: MaNowPlaying?
+    /// When `nowPlaying.elapsedSeconds` was measured, so the UI can tick between server updates.
+    var elapsedMeasuredAt = Date()
+    var showsOnboarding: Bool
+    var showsGlassesSetup = false
 
     var searchResults: MaSearchResults?
     var searchLoading: Bool = false
@@ -28,20 +35,22 @@ final class GlassMACoordinator {
     @ObservationIgnored private var maObserverTask: Task<Void, Never>?
     @ObservationIgnored private var sendspinObserverTask: Task<Void, Never>?
     @ObservationIgnored private var lastAnnouncedTitle: String?
+    @ObservationIgnored private let pathMonitor = NWPathMonitor()
 
     init() {
         let loaded = settingsStore.load()
         self.settings = loaded
+        self.showsOnboarding = !loaded.isSignedIn
         let wsFactory = URLSessionWebSocketFactory()
         self.musicAssistant = MusicAssistantClient(wsFactory: wsFactory)
         self.sendspin = SendspinClient(wsFactory: wsFactory, clockSync: clockSync)
         self.audioEngine = SendspinAudioEngine(clockSync: clockSync)
-        self.wearables = WearablesManager()
+        self.glasses = GlassesManager()
         self.audioStatus = audioEngine.currentOutputStatus()
 
         wireCallbacks()
         startObservers()
-        autoConnectOnLaunch()
+        connectSavedServer()
     }
 
     private func wireCallbacks() {
@@ -50,7 +59,7 @@ final class GlassMACoordinator {
             self.audioStatus = status
             if disconnected && self.settings.autoPauseOnDisconnect && self.nowPlaying?.isPlaying == true {
                 self.pause()
-                self.showToast("Paused — Bluetooth glasses disconnected")
+                self.showToast("Paused. Glasses disconnected")
             }
         }
 
@@ -66,8 +75,8 @@ final class GlassMACoordinator {
             }
         }
 
-        wearables.onAction = { [weak self] action in
-            self?.handleGlassesAction(action)
+        glasses.onEvent = { [weak self] event in
+            self?.handleGlassesEvent(event)
         }
 
         Task { [weak self, sendspin] in
@@ -99,107 +108,114 @@ final class GlassMACoordinator {
         }
     }
 
-    private func autoConnectOnLaunch() {
+    private func connectSavedServer() {
+        guard settings.isSignedIn else { return }
+        let settings = settings
         Task {
             await sendspin.setBluetoothOutputDelayMs(settings.bluetoothSyncDelayMs)
-            if settings.autoConnectSendspin && !settings.sendspinURL.isEmpty {
-                try? await sendspin.connect(
-                    urlString: settings.sendspinURL,
-                    clientId: settings.sendspinClientId,
-                    playerName: settings.playerName
-                )
-            }
-            if !settings.serverURL.isEmpty && !settings.authToken.isEmpty {
-                _ = try? await musicAssistant.connect(serverURL: settings.serverURL, token: settings.authToken)
-            }
+            await musicAssistant.start(serverURL: settings.serverURL, token: settings.authToken)
         }
+        if settings.autoConnectSendspin { connectSendspin() }
+        watchNetwork()
+    }
+
+    private func watchNetwork() {
+        guard pathMonitor.pathUpdateHandler == nil else { return }
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor [weak self] in self?.resumeConnections() }
+        }
+        pathMonitor.start(queue: .global(qos: .utility))
     }
 
     // MARK: - Connection & Settings
 
-    func saveSettingsAndConnect(serverURL: String, authToken: String, sendspinURL: String, playerName: String) {
-        let resolvedSendspin = sendspinURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? MaURLHelper.deriveSendspinURL(from: serverURL)
-            : sendspinURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    var serverStatus: MaConnectionState { maSnapshot.connectionState }
 
-        settings.serverURL = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        settings.authToken = authToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        settings.sendspinURL = resolvedSendspin
-        settings.playerName = playerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? GlassMASettings.defaultPlayerName
-            : playerName.trimmingCharacters(in: .whitespacesAndNewlines)
-        settingsStore.save(settings)
-
+    /// iOS closes the sockets of a suspended app, so check them whenever it comes back.
+    func resumeConnections() {
         Task {
-            await sendspin.setBluetoothOutputDelayMs(settings.bluetoothSyncDelayMs)
-            do {
-                try await sendspin.connect(
-                    urlString: settings.sendspinURL,
-                    clientId: settings.sendspinClientId,
-                    playerName: settings.playerName
-                )
-            } catch {
-                showToast("Sendspin failed: \(error.localizedDescription)")
+            await musicAssistant.resume()
+            await sendspin.resume()
+        }
+        glasses.connectIfPossible()
+    }
+
+    func retryConnection() {
+        guard settings.isSignedIn else { return }
+        Task { await musicAssistant.start(serverURL: settings.serverURL, token: settings.authToken) }
+    }
+
+    func makeSignInSession(serverURL: String) -> SignInSession {
+        SignInSession(serverURL: serverURL, wsFactory: URLSessionWebSocketFactory())
+    }
+
+    /// Name shown in Music Assistant's list of signed-in devices.
+    static var deviceName: String { "GlassMA (\(UIDevice.current.name))" }
+
+    /// Connects with a new token and saves it once the server has accepted it.
+    func completeSignIn(serverURL: String, token: String) async throws {
+        let url = MaURLHelper.normalizeHTTPURL(serverURL)
+        let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        try await musicAssistant.connect(serverURL: url, token: token)
+        if url != settings.serverURL {
+            settings.sendspinURL = ""
+            settings.selectedPlayerId = nil
+        }
+        settings.serverURL = url
+        settings.authToken = token
+        settingsStore.save(settings)
+        if settings.autoConnectSendspin { connectSendspin() }
+        watchNetwork()
+    }
+
+    func signOut() {
+        settings.authToken = ""
+        settings.selectedPlayerId = nil
+        settingsStore.save(settings)
+        showsOnboarding = true
+        Task {
+            // Revokes the token on the server. Signing out still works when it's unreachable.
+            if case .connected = maSnapshot.connectionState {
+                _ = try? await musicAssistant.sendCommand("auth/logout")
             }
-            if !settings.serverURL.isEmpty {
-                do {
-                    _ = try await musicAssistant.connect(serverURL: settings.serverURL, token: settings.authToken)
-                    showToast("Connected to Music Assistant")
-                } catch {
-                    showToast("Music Assistant: \(error.localizedDescription)")
-                }
-            }
+            await musicAssistant.disconnect()
+            await sendspin.disconnect()
         }
     }
 
-    func loginWithPassword(serverURL: String, username: String, password: String) async -> Bool {
-        do {
-            let token = try await MusicAssistantAuthHelper.loginAndCreateLongLivedToken(
-                serverURL: serverURL,
-                username: username,
-                password: password
-            )
-            let derived = settings.sendspinURL.isEmpty
-                ? MaURLHelper.deriveSendspinURL(from: serverURL)
-                : settings.sendspinURL
-            saveSettingsAndConnect(
-                serverURL: serverURL,
-                authToken: token,
-                sendspinURL: derived,
-                playerName: settings.playerName
-            )
-            return true
-        } catch {
-            showToast(error.localizedDescription)
-            return false
-        }
-    }
-
-    func updateBehavior(_ mutate: (inout GlassMASettings) -> Void) {
+    func updateSettings(_ mutate: (inout GlassMASettings) -> Void) {
+        let old = settings
         mutate(&settings)
+        guard settings != old else { return }
         settingsStore.save(settings)
-        Task {
-            await sendspin.setBluetoothOutputDelayMs(settings.bluetoothSyncDelayMs)
+        if settings.bluetoothSyncDelayMs != old.bluetoothSyncDelayMs {
+            let delay = settings.bluetoothSyncDelayMs
+            Task { await sendspin.setBluetoothOutputDelayMs(delay) }
+        }
+        let identityChanged = settings.sendspinURL != old.sendspinURL || settings.playerName != old.playerName
+        if settings.autoConnectSendspin != old.autoConnectSendspin || identityChanged {
+            if settings.autoConnectSendspin { connectSendspin() } else { disconnectSendspin() }
         }
     }
 
     func connectSendspin() {
-        Task {
-            do {
-                try await sendspin.connect(
-                    urlString: settings.sendspinURL,
-                    clientId: settings.sendspinClientId,
-                    playerName: settings.playerName
-                )
-                showToast("Ray-Ban glasses connected via Sendspin")
-            } catch {
-                showToast("Sendspin error: \(error.localizedDescription)")
-            }
-        }
+        guard settings.isSignedIn else { return }
+        let endpoints = settings.sendspinURL.isEmpty
+            ? SendspinEndpoint.automatic(serverURL: settings.serverURL, token: settings.authToken)
+            : [SendspinEndpoint(url: settings.sendspinURL)]
+        let (clientId, name) = (settings.sendspinClientId, settings.playerName)
+        Task { await sendspin.start(endpoints: endpoints, clientId: clientId, playerName: name) }
     }
 
     func disconnectSendspin() {
         Task { await sendspin.disconnect(reason: "user_request") }
+    }
+
+    var glassesReadyForMusic: Bool { sendspinState.status == .connected }
+
+    func isGlassesPlayer(_ player: MaPlayer) -> Bool {
+        player.playerId == findGlassesMAPlayer()?.playerId
     }
 
     // MARK: - Player Selection & Multi-Room
@@ -232,7 +248,7 @@ final class GlassMACoordinator {
 
     func transferToGlasses() {
         guard let glasses = findGlassesMAPlayer() else {
-            showToast("Connect Sendspin first so your Ray-Ban glasses appear in Music Assistant")
+            showToast("Your glasses aren't connected to the server yet")
             return
         }
         transferToPlayer(glasses.playerId)
@@ -251,7 +267,7 @@ final class GlassMACoordinator {
                 showToast("Moved playback to \(name)")
                 speakIfEnabled("Moved music to \(name)")
             } catch {
-                showToast("Transfer failed: \(error.localizedDescription)")
+                showToast("Couldn't move the music. \(ConnectionErrorText.describe(error))")
             }
         }
     }
@@ -270,16 +286,19 @@ final class GlassMACoordinator {
                     showToast("Grouped \(other.name)")
                 }
             } catch {
-                showToast("Grouping failed: \(error.localizedDescription)")
+                showToast("Couldn't change the group. \(ConnectionErrorText.describe(error))")
             }
         }
     }
 
     // MARK: - Playback Transport
 
+    /// True while a dropped connection is being repaired too: commands wait briefly for it.
     private var isMAConnected: Bool {
-        if case .connected = maSnapshot.connectionState { return true }
-        return false
+        switch maSnapshot.connectionState {
+        case .connected, .reconnecting: true
+        default: false
+        }
     }
 
     func togglePlayPause() {
@@ -414,7 +433,7 @@ final class GlassMACoordinator {
             do {
                 searchResults = try await musicAssistant.search(query: query)
             } catch {
-                showToast("Search failed: \(error.localizedDescription)")
+                showToast("Couldn't search. \(ConnectionErrorText.describe(error))")
             }
             searchLoading = false
         }
@@ -426,7 +445,7 @@ final class GlassMACoordinator {
             do {
                 libraryItems = try await musicAssistant.libraryItems(category: category)
             } catch {
-                showToast("Library error: \(error.localizedDescription)")
+                showToast("Couldn't load your library. \(ConnectionErrorText.describe(error))")
             }
             libraryLoading = false
         }
@@ -434,7 +453,7 @@ final class GlassMACoordinator {
 
     func playMediaItem(_ item: MaMediaItem, radioMode: Bool = false) {
         guard let pid = activePlayerId() else {
-            showToast("Connect Sendspin or select a Music Assistant player first")
+            showToast("Choose a player first")
             return
         }
         Task {
@@ -442,7 +461,7 @@ final class GlassMACoordinator {
                 try await musicAssistant.playMedia(queueId: pid, mediaURI: item.uri, radioMode: radioMode)
                 showToast("Playing \(item.name)")
             } catch {
-                showToast("Play failed: \(error.localizedDescription)")
+                showToast("Couldn't play that. \(ConnectionErrorText.describe(error))")
             }
         }
     }
@@ -459,16 +478,20 @@ final class GlassMACoordinator {
     // MARK: - Glasses Actions & Voice Commands
 
     func triggerGlassesVoiceListening() {
-        if wearables.isListeningForSpeech {
-            wearables.stopVoiceListening()
+        if glasses.isListeningForSpeech {
+            glasses.stopVoiceListening()
+            return
+        }
+        guard glasses.isActive else {
+            showsGlassesSetup = true
             return
         }
         Task {
-            if !wearables.microphonePermissionGranted {
-                let granted = await wearables.requestMicrophonePermission()
+            if !glasses.microphonePermissionGranted {
+                let granted = await glasses.requestMicrophonePermission()
                 guard granted else { return }
             }
-            wearables.startVoiceListening()
+            glasses.startVoiceListening()
         }
     }
 
@@ -589,20 +612,22 @@ final class GlassMACoordinator {
             ?? all.first(where: { $0.name.count >= 3 && needle.contains($0.name.lowercased()) })
     }
 
-    private func handleGlassesAction(_ action: GlassesAction) {
-        switch action {
-        case .togglePlayPause: togglePlayPause()
-        case .nextTrack: nextTrack()
-        case .previousTrack: previousTrack()
-        case .volumeStep(let delta): stepVolume(delta)
-        case .stopOrCancel: stop()
-        case .triggerVoiceListening: triggerGlassesVoiceListening()
-        case .voiceTranscript(let text, let isFinal, _):
+    private func handleGlassesEvent(_ event: GlassesEvent) {
+        switch event {
+        case .tap: togglePlayPause()
+        case .swipe(.forward), .captureDoublePress: nextTrack()
+        case .swipe(.back): previousTrack()
+        case .swipe(.up): stepVolume(5)
+        case .swipe(.down): stepVolume(-5)
+        case .slide(let direction): stepVolume(direction == .forward ? 3 : -3)
+        case .back: stop()
+        case .capturePress: triggerGlassesVoiceListening()
+        case .transcript(let text, let isFinal):
             if isFinal { executeVoiceTranscript(text) }
-        case .voiceInvocationLaunched:
+        case .launchedByVoice:
             connectSendspin()
-            wearables.startSession()
-            announce("Music Assistant connected to your Ray-Ban glasses")
+            glasses.startSession()
+            announce("GlassMA is ready")
         }
     }
 
@@ -661,8 +686,8 @@ final class GlassMACoordinator {
             computed = MaNowPlaying(
                 playerId: sendspinState.clientId,
                 playerName: sendspinState.playerName,
-                title: sendspinState.metadata.title ?? "Ready on \(sendspinState.playerName)",
-                artist: sendspinState.metadata.artist ?? (sendspinState.serverName ?? "Music Assistant"),
+                title: sendspinState.metadata.title ?? "Nothing Playing",
+                artist: sendspinState.metadata.artist ?? "",
                 album: sendspinState.metadata.album ?? "",
                 artworkUrl: sendspinState.metadata.artworkUrl,
                 isPlaying: sendspinState.playbackState == "playing" || sendspinState.isStreamingAudio,
@@ -678,6 +703,12 @@ final class GlassMACoordinator {
             computed = nil
         }
 
+        if computed?.elapsedSeconds != nowPlaying?.elapsedSeconds
+            || computed?.title != nowPlaying?.title
+            || computed?.isPlaying != nowPlaying?.isPlaying
+        {
+            elapsedMeasuredAt = Date()
+        }
         nowPlaying = computed
         audioEngine.updateNowPlayingInfo(computed)
 

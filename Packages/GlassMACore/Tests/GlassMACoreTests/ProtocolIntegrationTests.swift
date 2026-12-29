@@ -61,15 +61,22 @@ final class MockWebSocketFactory: WebSocketFactory, @unchecked Sendable {
 @Suite("MusicAssistant & Sendspin Protocol")
 struct ProtocolIntegrationTests {
     @Test func urlHelpersNormalizeAndResolveImageProxy() {
-        #expect(MaURLHelper.webSocketURL(from: "http://192.168.20.235:8095") == "ws://192.168.20.235:8095/ws")
-        #expect(MaURLHelper.webSocketURL(from: "https://music-assistant.home.ianduffy.ie/") == "wss://music-assistant.home.ianduffy.ie/ws")
-        #expect(MaURLHelper.deriveSendspinURL(from: "http://192.168.20.235:8095") == "ws://192.168.20.235:8927/sendspin")
+        #expect(MaURLHelper.webSocketURL(from: "http://192.168.1.10:8095") == "ws://192.168.1.10:8095/ws")
+        #expect(MaURLHelper.webSocketURL(from: "https://ma.example.com/") == "wss://ma.example.com/ws")
+        #expect(MaURLHelper.deriveSendspinURL(from: "http://192.168.1.10:8095") == "ws://192.168.1.10:8927/sendspin")
 
         let proxyImg = MaImage(path: "cover.jpg", provider: "library", proxyId: "px123")
         #expect(
-            MaURLHelper.resolveImageURL(image: proxyImg, serverBaseURL: "http://192.168.20.235:8095", schemaVersion: 133, size: 256)
-                == "http://192.168.20.235:8095/imageproxy/px123?size=256"
+            MaURLHelper.resolveImageURL(image: proxyImg, serverBaseURL: "http://192.168.1.10:8095", schemaVersion: 133, size: 256)
+                == "http://192.168.1.10:8095/imageproxy/px123?size=256"
         )
+    }
+
+    @Test func typedAddressesGetTheUsualPorts() {
+        #expect(MaURLHelper.candidateURLs(for: " ma.local ") == ["http://ma.local:8095", "https://ma.local"])
+        #expect(MaURLHelper.candidateURLs(for: "10.0.0.2:9000") == ["http://10.0.0.2:9000"])
+        #expect(MaURLHelper.candidateURLs(for: "https://ma.example.com/") == ["https://ma.example.com"])
+        #expect(MaURLHelper.candidateURLs(for: "  ").isEmpty)
     }
 
     @Test func musicAssistantAuthenticatesReassemblesPartialResultsAndHandlesEvents() async throws {
@@ -98,12 +105,12 @@ struct ProtocolIntegrationTests {
                 }
             }
             // Server sends ServerInfoMessage immediately upon WebSocket connect
-            await conn.pushFromServer(.text(#"{"server_id":"srv-1","server_version":"2.11.2","schema_version":133,"min_supported_schema_version":28,"base_url":"http://192.168.20.235:8095","name":"Music Assistant (k3s)"}"#))
+            await conn.pushFromServer(.text(#"{"server_id":"srv-1","server_version":"2.11.2","schema_version":133,"min_supported_schema_version":28,"base_url":"http://192.168.1.10:8095","name":"Music Assistant (k3s)"}"#))
             return conn
         }
 
         let client = MusicAssistantClient(wsFactory: factory)
-        let info = try await client.connect(serverURL: "http://192.168.20.235:8095", token: "tok-123")
+        let info = try await client.connect(serverURL: "http://192.168.1.10:8095", token: "tok-123")
         #expect(info.serverVersion == "2.11.2")
         #expect(info.schemaVersion == 133)
 
@@ -153,7 +160,7 @@ struct ProtocolIntegrationTests {
 
         let client = SendspinClient(wsFactory: factory)
         try await client.connect(
-            urlString: "ws://192.168.20.235:8927/sendspin",
+            urlString: "ws://192.168.1.10:8927/sendspin",
             clientId: "glassma-test-1",
             playerName: "Ray-Ban Meta Gen 2"
         )

@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>GlassMA</string>
+	<string>$(APP_DISPLAY_NAME)</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -54,32 +54,30 @@
 		</dict>
 	</dict>
 
-	<!-- Background audio playback + Bluetooth LE connectivity to Meta Ray-Ban Gen 2 -->
+	<!-- Background audio playback + Bluetooth LE connection to the glasses -->
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
-		<string>processing</string>
 		<string>bluetooth-central</string>
-		<string>bluetooth-peripheral</string>
 	</array>
 
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>GlassMA uses Bluetooth to connect to your Meta Ray-Ban Gen 2 glasses for hands-free Music Assistant control and audio streaming.</string>
+	<string>GlassMA connects to your glasses over Bluetooth for gestures and voice control.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>GlassMA uses microphone access for hands-free Music Assistant voice commands.</string>
+	<string>GlassMA listens for voice commands when you ask it to.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>GlassMA connects to your local Music Assistant and Sendspin servers over your home Wi-Fi network.</string>
+	<string>GlassMA finds and connects to the Music Assistant server on your network.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_bonjour._tcp</string>
-		<string>_sendspin-server._tcp</string>
 		<string>_mass._tcp</string>
 	</array>
 
-	<!-- Allow HTTP/WS connections to local LAN Music Assistant & Sendspin servers -->
+	<!-- Self-hosted servers are often plain HTTP, on any host name the user picks.
+	     NSAllowsLocalNetworking covers only .local names and IP addresses, and disables this key. -->
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsLocalNetworking</key>
+		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
 
@@ -89,7 +87,14 @@
 		<false/>
 	</dict>
 	<key>UILaunchScreen</key>
-	<dict/>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+	</dict>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.music</string>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

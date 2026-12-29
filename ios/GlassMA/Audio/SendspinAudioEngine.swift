@@ -43,7 +43,7 @@ final class SendspinAudioEngine {
 
     init(clockSync: ClockSync) {
         self.clockSync = clockSync
-        setupAudioSession()
+        setupAudioSession(activate: false)
         setupRemoteCommandCenter()
         observeAudioRoutes()
     }
@@ -113,7 +113,7 @@ final class SendspinAudioEngine {
         MPNowPlayingInfoCenter.default().playbackState = np.isPlaying ? .playing : .paused
     }
 
-    private func setupAudioSession() {
+    private func setupAudioSession(activate: Bool) {
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(
@@ -121,7 +121,9 @@ final class SendspinAudioEngine {
                 mode: .default,
                 options: [.allowBluetoothA2DP, .allowAirPlay]
             )
-            try session.setActive(true)
+            // Only take over audio when there is something to play, so launching GlassMA
+            // doesn't stop another app's music.
+            if activate { try session.setActive(true) }
         } catch {
             Self.logger.error("AVAudioSession setup failed: \(error.localizedDescription, privacy: .public)")
         }
@@ -129,7 +131,7 @@ final class SendspinAudioEngine {
 
     private func startStream(format: SendspinStreamFormat) {
         currentFormat = format
-        setupAudioSession()
+        setupAudioSession(activate: true)
 
         guard let targetFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,

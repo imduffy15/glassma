@@ -1,10 +1,12 @@
 import Foundation
+import GlassMACore
 import Security
 
 struct GlassMASettings: Equatable, Sendable {
-    var serverURL: String = Self.defaultServerURL
+    var serverURL: String = ""
     var authToken: String = ""
-    var sendspinURL: String = Self.defaultSendspinURL
+    /// Overrides the automatically chosen Sendspin address when set.
+    var sendspinURL: String = ""
     var sendspinClientId: String = ""
     var playerName: String = Self.defaultPlayerName
     var selectedPlayerId: String?
@@ -14,9 +16,9 @@ struct GlassMASettings: Equatable, Sendable {
     var announceTrackChanges: Bool = false
     var bluetoothSyncDelayMs: Int = 180
 
-    static let defaultServerURL = "http://192.168.20.235:8095"
-    static let defaultSendspinURL = "ws://192.168.20.235:8927/sendspin"
-    static let defaultPlayerName = "Ray-Ban Meta Gen 2"
+    static let defaultPlayerName = "Glasses"
+
+    var isSignedIn: Bool { !serverURL.isEmpty && !authToken.isEmpty }
 }
 
 @MainActor
@@ -31,10 +33,14 @@ final class SettingsStore {
 
     func load() -> GlassMASettings {
         let clientId = ensureClientId()
+        let serverURL = defaults.string(forKey: "server_url") ?? ""
+        var sendspinURL = defaults.string(forKey: "sendspin_url") ?? ""
+        // Versions up to 0.1 always stored the derived address; treat that as "automatic".
+        if sendspinURL == MaURLHelper.deriveSendspinURL(from: serverURL) { sendspinURL = "" }
         return GlassMASettings(
-            serverURL: defaults.string(forKey: "server_url") ?? GlassMASettings.defaultServerURL,
+            serverURL: serverURL,
             authToken: readKeychainToken() ?? "",
-            sendspinURL: defaults.string(forKey: "sendspin_url") ?? GlassMASettings.defaultSendspinURL,
+            sendspinURL: sendspinURL,
             sendspinClientId: clientId,
             playerName: defaults.string(forKey: "player_name") ?? GlassMASettings.defaultPlayerName,
             selectedPlayerId: defaults.string(forKey: "selected_player_id"),

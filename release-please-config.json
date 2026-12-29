@@ -11,7 +11,7 @@
         {
           "type": "yaml",
           "path": "ios/project.yml",
-          "jsonpath": "$.targets.GlassMA.settings.base.MARKETING_VERSION"
+          "jsonpath": "$.targetTemplates.App.settings.base.MARKETING_VERSION"
         },
         {
           "type": "json",

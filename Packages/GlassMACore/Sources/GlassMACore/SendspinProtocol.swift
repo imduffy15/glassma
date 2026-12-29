@@ -50,7 +50,7 @@ public struct SendspinState: Equatable, Sendable {
     public var status: SendspinConnectionStatus = .disconnected
     public var serverName: String?
     public var clientId: String = ""
-    public var playerName: String = "Ray-Ban Meta Gen 2"
+    public var playerName: String = "Glasses"
     public var groupId: String?
     public var groupName: String?
     public var playbackState: String = "stopped"
@@ -77,6 +77,27 @@ public enum SendspinAudioEvent: Sendable {
     case outputDelayChanged(delayMs: Int)
 }
 
+/// Where to reach a Sendspin server, and the token its Music Assistant proxy wants, if any.
+public struct SendspinEndpoint: Equatable, Sendable {
+    public let url: String
+    public let authToken: String?
+
+    public init(url: String, authToken: String? = nil) {
+        self.url = url
+        self.authToken = authToken
+    }
+
+    /// The proxy on the Music Assistant address first (works over HTTPS and needs no extra port),
+    /// then the standalone Sendspin port of older servers.
+    public static func automatic(serverURL: String, token: String) -> [SendspinEndpoint] {
+        var ws = MaURLHelper.webSocketURL(from: serverURL)
+        ws.removeLast("/ws".count)
+        let proxy = SendspinEndpoint(url: "\(ws)/sendspin", authToken: token)
+        let direct = MaURLHelper.deriveSendspinURL(from: serverURL).map { SendspinEndpoint(url: $0) }
+        return [proxy] + (direct.map { [$0] } ?? [])
+    }
+}
+
 /// Native Sendspin WebSocket protocol client that registers the user's Meta Ray-Ban Gen 2
 /// glasses as a synchronized Music Assistant audio player (`player@v1`, `controller@v1`, `metadata@v1`).
 public actor SendspinClient {
@@ -100,8 +121,20 @@ public actor SendspinClient {
     private let timeSyncIntervalNs: UInt64 = 9_000_000_000
     private let keepAliveIntervalNs: UInt64 = 5_000_000_000
 
-    public init(wsFactory: any WebSocketFactory, clockSync: ClockSync = ClockSync()) {
+    private let reconnectPolicy: ReconnectPolicy
+    private var reconnectTask: Task<Void, Never>?
+    private var endpoints: [SendspinEndpoint] = []
+    /// Bumped for every socket, so callbacks from a replaced socket are ignored.
+    private var generation = 0
+    private static let handshakeTimeout: Double = 8
+
+    public init(
+        wsFactory: any WebSocketFactory,
+        clockSync: ClockSync = ClockSync(),
+        reconnectPolicy: ReconnectPolicy = ReconnectPolicy()
+    ) {
         self.wsFactory = wsFactory
+        self.reconnectPolicy = reconnectPolicy
         self.clockSync = clockSync
     }
 
@@ -136,51 +169,163 @@ public actor SendspinClient {
     }
 
     public func connect(urlString: String, clientId: String, playerName: String) async throws {
-        await disconnect(reason: "restart")
+        try await connect(endpoints: [SendspinEndpoint(url: urlString)], clientId: clientId, playerName: playerName)
+    }
 
-        guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            throw TransportError.invalidURL(urlString)
+    /// Tries each endpoint once and throws if none works. After a success, drops are repaired automatically.
+    public func connect(endpoints: [SendspinEndpoint], clientId: String, playerName: String) async throws {
+        await configure(endpoints: endpoints, clientId: clientId, playerName: playerName)
+        do {
+            try await establish()
+        } catch {
+            if !(error is CancellationError) {
+                self.endpoints = []
+                state.status = .error
+                state.errorMessage = ConnectionErrorText.describe(error)
+                publishState()
+            }
+            throw error
         }
+    }
 
-        state.clientId = clientId.trimmingCharacters(in: .whitespacesAndNewlines)
-        state.playerName = playerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "Ray-Ban Meta Gen 2"
-            : playerName.trimmingCharacters(in: .whitespacesAndNewlines)
-        state.status = .connecting
-        state.errorMessage = nil
-        publishState()
+    /// Connects in the background and keeps trying until `disconnect()` is called.
+    public func start(endpoints: [SendspinEndpoint], clientId: String, playerName: String) async {
+        await configure(endpoints: endpoints, clientId: clientId, playerName: playerName)
+        scheduleReconnect()
+    }
 
-        let conn = try await wsFactory.connect(to: url)
-        connection = conn
-        clockSync.reset()
-
-        startReceiveLoop(conn)
-        try await sendClientHello(conn)
+    /// Call when the app returns to the foreground or the network changes.
+    public func resume() async {
+        guard !endpoints.isEmpty else { return }
+        if let conn = connection {
+            let gen = generation
+            do {
+                try await conn.withDeadline(5, waitingFor: "the server") { try await conn.ping() }
+            } catch {
+                handleSocketFailure(error, generation: gen)
+            }
+        } else {
+            reconnectTask?.cancel()
+            reconnectTask = nil
+            scheduleReconnect()
+        }
     }
 
     public func disconnect(reason: String = "user_request") async {
+        endpoints = []
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        let old = connection
+        detachConnection()
+        state.status = .disconnected
+        state.errorMessage = nil
+        publishState()
+        if let old {
+            try? await sendJSON(["type": "client/goodbye", "payload": ["reason": reason]], over: old)
+            await old.close(reason: reason)
+        }
+    }
+
+    private func configure(endpoints: [SendspinEndpoint], clientId: String, playerName: String) async {
+        await disconnect(reason: "restart")
+        let name = playerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.endpoints = endpoints
+        state.clientId = clientId.trimmingCharacters(in: .whitespacesAndNewlines)
+        state.playerName = name.isEmpty ? "Glasses" : name
+        state.status = .connecting
+        publishState()
+    }
+
+    private func detachConnection() {
+        generation += 1
         timeSyncTask?.cancel()
         timeSyncTask = nil
         keepAliveTask?.cancel()
         keepAliveTask = nil
         receiveTask?.cancel()
         receiveTask = nil
-
-        if let conn = connection {
-            connection = nil
-            try? await sendJSON(
-                ["type": "client/goodbye", "payload": ["reason": reason]],
-                over: conn
-            )
-            await conn.close(reason: reason)
-        }
-
+        connection = nil
         clockSync.reset()
         audioEventHandler?(.streamEnded)
-        state.status = .disconnected
         state.isStreamingAudio = false
         state.clockSynced = false
-        publishState()
+    }
+
+    private func establish() async throws {
+        var firstError: Error?
+        for endpoint in endpoints {
+            do {
+                try await establish(endpoint)
+                return
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        throw firstError ?? TransportError.invalidURL("")
+    }
+
+    private func establish(_ endpoint: SendspinEndpoint) async throws {
+        detachConnection()
+        let gen = generation
+        guard let url = URL(string: endpoint.url.trimmingCharacters(in: .whitespacesAndNewlines)), url.host != nil else {
+            throw TransportError.invalidURL(endpoint.url)
+        }
+        let conn = try await wsFactory.connect(to: url)
+        do {
+            try await conn.withDeadline(Self.handshakeTimeout, waitingFor: "Sendspin") {
+                if let token = endpoint.authToken {
+                    try await sendJSON(["type": "auth", "token": token], over: conn)
+                    _ = try await receiveText(ofType: "auth_ok", from: conn)
+                }
+                try await sendClientHello(conn)
+                let hello = try await receiveText(ofType: "server/hello", from: conn)
+                guard gen == generation else { throw CancellationError() }
+                connection = conn
+                await handleTextMessage(hello, receivedUs: clockSync.nowUs())
+            }
+            guard gen == generation else { throw CancellationError() }
+            startReceiveLoop(conn, generation: gen)
+        } catch {
+            await conn.close(reason: "handshake_failed")
+            guard gen == generation else { throw CancellationError() }
+            detachConnection()
+            throw error
+        }
+    }
+
+    private func receiveText(ofType type: String, from conn: any WebSocketConnection) async throws -> String {
+        while true {
+            guard case .text(let text) = try await conn.receive() else { continue }
+            let obj = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+            if obj?["type"] as? String == type { return text }
+        }
+    }
+
+    private func scheduleReconnect() {
+        guard !endpoints.isEmpty, reconnectTask == nil else { return }
+        reconnectTask = Task { [weak self] in await self?.runReconnectLoop() }
+    }
+
+    private func runReconnectLoop() async {
+        var attempt = 0
+        while !Task.isCancelled {
+            do {
+                try await establish()
+                if Task.isCancelled { return }
+                reconnectTask = nil
+                if connection == nil { scheduleReconnect() }
+                return
+            } catch {
+                if Task.isCancelled { return }
+                state.status = .connecting
+                state.errorMessage = ConnectionErrorText.describe(error)
+                publishState()
+                try? await reconnectPolicy.sleep(attempt: attempt)
+                attempt += 1
+            }
+        }
     }
 
     public func setLocalVolume(_ volume: Int, muted: Bool? = nil) async {
@@ -211,8 +356,8 @@ public actor SendspinClient {
                 "version": 1,
                 "supported_roles": ["player@v1", "controller@v1", "metadata@v1"],
                 "device_info": [
-                    "product_name": "Ray-Ban Meta Gen 2",
-                    "manufacturer": "Meta",
+                    "product_name": "GlassMA",
+                    "manufacturer": "GlassMA",
                     "software_version": "1.0.0",
                 ],
                 "player@v1_support": [
@@ -228,33 +373,28 @@ public actor SendspinClient {
         try await sendJSON(hello, over: conn)
     }
 
-    private func startReceiveLoop(_ conn: any WebSocketConnection) {
-        receiveTask?.cancel()
+    private func startReceiveLoop(_ conn: any WebSocketConnection, generation gen: Int) {
         receiveTask = Task { [weak self] in
             while !Task.isCancelled {
                 do {
                     let msg = try await conn.receive()
+                    guard !Task.isCancelled else { return }
                     await self?.handleMessage(msg)
                 } catch {
-                    await self?.handleSocketFailure(error)
-                    break
+                    await self?.handleSocketFailure(error, generation: gen)
+                    return
                 }
             }
         }
     }
 
-    private func handleSocketFailure(_ error: Error) {
-        timeSyncTask?.cancel()
-        keepAliveTask?.cancel()
-        if connection != nil {
-            connection = nil
-            audioEventHandler?(.streamEnded)
-            state.status = .error
-            state.isStreamingAudio = false
-            state.clockSynced = false
-            state.errorMessage = error.localizedDescription
-            publishState()
-        }
+    private func handleSocketFailure(_ error: Error, generation gen: Int) {
+        guard gen == generation else { return }
+        detachConnection()
+        state.status = .connecting
+        state.errorMessage = ConnectionErrorText.describe(error)
+        publishState()
+        scheduleReconnect()
     }
 
     private func handleMessage(_ message: WebSocketMessage) async {

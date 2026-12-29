@@ -1,79 +1,102 @@
 import Foundation
 import MWDATCore
 import MWDATInputs
-import MWDATMockDevice
 import MWDATSpeech
 import Observation
 import OSLog
 
-struct GlassesDeviceInfo: Identifiable, Equatable, Sendable {
-    let identifier: DeviceIdentifier
-    var name: String
-    var modelLabel: String
-    var linkState: LinkState
-    var compatibility: Compatibility
+public struct GlassesDeviceInfo: Identifiable, Equatable, Sendable {
+    public let identifier: DeviceIdentifier
+    public var name: String
+    public var modelLabel: String
+    public var linkState: LinkState
+    public var compatibility: Compatibility
 
-    var id: DeviceIdentifier { identifier }
-    var isConnected: Bool { linkState == .connected }
+    public var id: DeviceIdentifier { identifier }
+    public var isConnected: Bool { linkState == .connected }
 }
 
-enum GlassesAction: Sendable {
-    case togglePlayPause
-    case nextTrack
-    case previousTrack
-    case volumeStep(Int)
-    case stopOrCancel
-    case triggerVoiceListening
-    case voiceTranscript(text: String, isFinal: Bool, confidence: Float)
-    case voiceInvocationLaunched
+/// Something the wearer did.
+public enum GlassesEvent: Equatable, Sendable {
+    public enum Direction: Sendable { case forward, back, up, down }
+
+    case tap
+    case swipe(Direction)
+    /// A finger sliding along the temple, reported in small steps.
+    case slide(Direction)
+    case capturePress
+    case captureDoublePress
+    case back
+    case transcript(String, isFinal: Bool)
+    /// "Hey Meta, start <app>".
+    case launchedByVoice
 }
 
-/// Manages the full Meta Wearables Device Access Toolkit (DAT) 1.2.0 lifecycle on iOS
-/// for Meta Ray-Ban Gen 2 glasses:
-/// - `Wearables.configure()` & Meta AI registration/URL callbacks
-/// - Live device discovery & link/compatibility monitoring
-/// - `DeviceSession` lifecycle with `MWDATInputs` (temple gestures & capture button)
-/// - `MWDATSpeech` on-glasses speech recognition for Music Assistant voice commands
-/// - `VoiceInvocationsStream` ("Hey Meta, start GlassMA")
-/// - Debug `MockDeviceKit` simulator for hardware-free testing
+/// Pairs with Meta AI glasses, keeps a session open, and reports gestures and speech.
 @Observable
 @MainActor
-final class WearablesManager {
-    private static let logger = Logger(subsystem: "ie.ianduffy.glassma", category: "Wearables")
+public final class GlassesManager {
+    private static let logger = Logger(subsystem: "GlassesKit", category: "Glasses")
 
-    var registrationState: RegistrationState = .unavailable
-    var devices: [GlassesDeviceInfo] = []
-    var selectedDeviceId: DeviceIdentifier?
-    var sessionState: DeviceSessionState = .idle
-    var inputsAvailable: Bool = false
-    var isListeningForSpeech: Bool = false
-    var partialTranscript: String = ""
-    var lastFinalTranscript: String = ""
-    var microphonePermissionGranted: Bool = false
-    var voiceInvocationsActive: Bool = false
-    var lastInputLabel: String?
-    var lastError: String?
-    var requiresFirmwareUpdate: Bool = false
-    var requiresDATAppUpdate: Bool = false
+    public private(set) var registrationState: RegistrationState = .unavailable
+    public private(set) var devices: [GlassesDeviceInfo] = []
+    public var selectedDeviceId: DeviceIdentifier?
+    public private(set) var sessionState: DeviceSessionState = .idle
+    public private(set) var inputsAvailable: Bool = false
+    public private(set) var isListeningForSpeech: Bool = false
+    public private(set) var partialTranscript: String = ""
+    public private(set) var lastFinalTranscript: String = ""
+    public private(set) var microphonePermissionGranted: Bool = false
+    public private(set) var voiceInvocationsActive: Bool = false
+    public private(set) var lastError: String?
+    public private(set) var registrationProblem: GlassesFacts.RegistrationProblem?
+    public private(set) var sessionProblem: GlassesFacts.SessionProblem?
 
-    #if DEBUG
-    var mockEnabled: Bool = false
-    var mockDonned: Bool = false
-    var mockFolded: Bool = false
-    var mockStatusMessage: String?
-    @ObservationIgnored private var mockGlasses: (any MockGlasses)?
-    #endif
+    /// What the user should do next, or `.ready`.
+    public var setupStep: GlassesSetupStep {
+        var facts = GlassesFacts()
+        switch registrationState {
+        case .registered: facts.registration = .done
+        case .registering: facts.registration = .inProgress
+        default: facts.registration = .none
+        }
+        facts.registrationProblem = registrationProblem
+        facts.isLinked = primaryDevice?.isConnected == true
+        facts.needsFirmwareUpdate = primaryDevice?.compatibility == .deviceUpdateRequired
+        facts.needsAppUpdate = primaryDevice?.compatibility == .sdkUpdateRequired
+        facts.sessionStarted = sessionState == .started || sessionState == .paused
+        facts.sessionProblem = sessionProblem
+        facts.microphoneAllowed = microphonePermissionGranted
+        return GlassesSetupStep(facts)
+    }
 
-    var onAction: ((GlassesAction) -> Void)?
+    /// Builds without Meta credentials only pair when Developer Mode is on in Meta AI.
+    public static var needsDeveloperMode: Bool {
+        let config = Bundle.main.object(forInfoDictionaryKey: "MWDAT") as? [String: Any]
+        let appId = config?["MetaAppID"] as? String ?? ""
+        return appId.isEmpty || appId == "0"
+    }
 
-    var primaryDevice: GlassesDeviceInfo? {
+    /// Off after the user disconnects by hand, so the glasses aren't grabbed back.
+    private var connectsAutomatically: Bool {
+        get { UserDefaults.standard.object(forKey: "glasses_auto_connect") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "glasses_auto_connect") }
+    }
+
+
+    public var onEvent: ((GlassesEvent) -> Void)?
+
+    public var isActive: Bool { sessionState == .started || sessionState == .paused }
+    public var isPaired: Bool { registrationState == .registered }
+
+    public var primaryDevice: GlassesDeviceInfo? {
         if let selectedDeviceId, let found = devices.first(where: { $0.identifier == selectedDeviceId }) {
             return found
         }
         return devices.first(where: \.isConnected) ?? devices.first
     }
 
-    @ObservationIgnored private let wearables: WearablesInterface
+    @ObservationIgnored private let wearables: WearablesInterface?
     @ObservationIgnored private var registrationTask: Task<Void, Never>?
     @ObservationIgnored private var devicesTask: Task<Void, Never>?
     @ObservationIgnored private var linkListenerTokens: [DeviceIdentifier: AnyListenerToken] = [:]
@@ -82,6 +105,8 @@ final class WearablesManager {
     @ObservationIgnored private var deviceSession: DeviceSession?
     @ObservationIgnored private var sessionStateTask: Task<Void, Never>?
     @ObservationIgnored private var sessionErrorTask: Task<Void, Never>?
+    @ObservationIgnored private var quickRetries = 0
+    @ObservationIgnored private var sessionTimeoutTask: Task<Void, Never>?
 
     @ObservationIgnored private var inputsCapability: Inputs?
     @ObservationIgnored private var inputEventsTask: Task<Void, Never>?
@@ -96,20 +121,34 @@ final class WearablesManager {
 
     @ObservationIgnored private var dragAccumulator: Float = 0
 
-    init(wearables: WearablesInterface = Wearables.shared) {
-        self.wearables = wearables
-        self.registrationState = wearables.registrationState
+    /// Configures the Meta SDK. If that fails the app keeps working, just without glasses:
+    /// touching `Wearables.shared` after a failed `configure()` would crash.
+    public init() {
+        do {
+            try Wearables.configure()
+            wearables = Wearables.shared
+        } catch .alreadyConfigured {
+            wearables = Wearables.shared
+        } catch {
+            Self.logger.error("Meta SDK: \(error.localizedDescription, privacy: .public)")
+            wearables = nil
+            registrationProblem = .other("Glasses support couldn't start. Reopen the app to try again.")
+        }
+        registrationState = wearables?.registrationState ?? .unavailable
         startObserving()
     }
 
     private func startObserving() {
+        guard wearables != nil else { return }
         registrationTask = Task { [weak self] in
             guard let wearables = self?.wearables else { return }
             for await state in wearables.registrationStateStream() {
                 guard let self, !Task.isCancelled else { return }
                 self.registrationState = state
                 if state == .registered {
+                    self.registrationProblem = nil
                     await self.refreshMicrophonePermission()
+                    self.connectIfPossible()
                 }
             }
         }
@@ -136,7 +175,7 @@ final class WearablesManager {
 
         var nextList: [GlassesDeviceInfo] = []
         for id in deviceIds {
-            guard let dev = wearables.deviceForIdentifier(id) else { continue }
+            guard let dev = wearables?.deviceForIdentifier(id) else { continue }
             nextList.append(
                 GlassesDeviceInfo(
                     identifier: id,
@@ -166,7 +205,7 @@ final class WearablesManager {
         if selectedDeviceId == nil || !nextList.contains(where: { $0.identifier == selectedDeviceId }) {
             selectedDeviceId = nextList.first(where: \.isConnected)?.identifier ?? nextList.first?.identifier
         }
-        requiresFirmwareUpdate = nextList.contains(where: { $0.compatibility == .deviceUpdateRequired })
+        connectIfPossible()
 
         if let firstConnected = nextList.first(where: \.isConnected)?.identifier, !voiceInvocationsActive {
             startVoiceInvocations(deviceIdentifier: firstConnected)
@@ -179,23 +218,33 @@ final class WearablesManager {
             devices[idx].compatibility = dev.compatibility()
             devices[idx].name = dev.nameOrId()
         }
-        requiresFirmwareUpdate = devices.contains(where: { $0.compatibility == .deviceUpdateRequired })
+        connectIfPossible()
     }
 
     // MARK: - Registration & URL Callbacks
 
-    func registerWithMetaAI() async {
-        guard registrationState != .registering else { return }
-        lastError = nil
+    public func registerWithMetaAI() async {
+        guard let wearables else { return }
+        registrationProblem = nil
+        connectsAutomatically = true
         do {
             try await wearables.startRegistration()
+        } catch .alreadyRegistered {
+            registrationState = .registered
+            connectIfPossible()
         } catch {
-            lastError = error.localizedDescription
+            registrationProblem = switch error {
+            case .metaAINotInstalled: .metaAIMissing
+            case .networkUnavailable: .offline
+            case .unauthorized, .configurationInvalid: .notAuthorized
+            default: .other(error.localizedDescription)
+            }
         }
     }
 
-    func unregisterFromMetaAI() async {
-        stopSession()
+    public func unregisterFromMetaAI() async {
+        guard let wearables else { return }
+        disconnectGlasses()
         do {
             try await wearables.startUnregistration()
         } catch {
@@ -203,7 +252,8 @@ final class WearablesManager {
         }
     }
 
-    func handleIncomingURL(_ url: URL) {
+    public func handleIncomingURL(_ url: URL) {
+        guard let wearables else { return }
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.queryItems?.contains(where: { $0.name == "metaWearablesAction" }) == true
         else { return }
@@ -211,12 +261,15 @@ final class WearablesManager {
             do {
                 _ = try await wearables.handleUrl(url)
             } catch {
-                self.lastError = "Meta AI callback failed: \(error.localizedDescription)"
+                Self.logger.error("Meta AI callback failed: \(error.localizedDescription, privacy: .public)")
+                self.registrationProblem = Self.needsDeveloperMode
+                    ? .notAuthorized : .other("Meta AI didn't approve this app. Please try again.")
             }
         }
     }
 
-    func openFirmwareUpdate() {
+    public func openFirmwareUpdate() {
+        guard let wearables else { return }
         Task {
             do {
                 try await wearables.openFirmwareUpdate()
@@ -226,7 +279,8 @@ final class WearablesManager {
         }
     }
 
-    func openDATGlassesAppUpdate() {
+    public func openDATGlassesAppUpdate() {
+        guard let wearables else { return }
         Task {
             do {
                 try await wearables.openDATGlassesAppUpdate()
@@ -238,7 +292,8 @@ final class WearablesManager {
 
     // MARK: - Microphone Permission
 
-    func refreshMicrophonePermission() async {
+    public func refreshMicrophonePermission() async {
+        guard let wearables else { return }
         do {
             let status = try await wearables.checkPermissionStatus(.microphone)
             microphonePermissionGranted = (status == .granted)
@@ -247,27 +302,50 @@ final class WearablesManager {
         }
     }
 
-    func requestMicrophonePermission() async -> Bool {
+    public func requestMicrophonePermission() async -> Bool {
+        guard let wearables else { return false }
         do {
             let status = try await wearables.requestPermission(.microphone)
             microphonePermissionGranted = (status == .granted)
             return microphonePermissionGranted
         } catch {
-            lastError = "Glasses mic permission failed: \(error.localizedDescription)"
+            lastError = "Couldn't ask for the microphone. \(error.localizedDescription)"
             return false
         }
     }
 
     // MARK: - DeviceSession Lifecycle
 
-    func startSession() {
-        if deviceSession != nil && sessionState != .stopped { return }
+    /// Connects without being asked, whenever the glasses are around and nothing is in the way.
+    /// Starting a session is also the only way to find out whether the companion app is installed.
+    public func connectIfPossible() {
+        guard connectsAutomatically, deviceSession == nil, registrationState == .registered,
+              let device = primaryDevice, device.isConnected,
+              device.compatibility != .deviceUpdateRequired, device.compatibility != .sdkUpdateRequired
+        else { return }
+        startSession()
+    }
+
+    /// Re-checks whatever blocks setup until cancelled, so finishing a step elsewhere (installing
+    /// the companion app, putting the glasses on) moves setup along without another tap.
+    public func keepTryingToConnect() async {
+        connectsAutomatically = true
+        while !Task.isCancelled {
+            connectIfPossible()
+            if sessionState == .started, !microphonePermissionGranted { await refreshMicrophonePermission() }
+            try? await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    public func startSession() {
+        guard let wearables else { return }
+        guard deviceSession == nil else { return }
         lastError = nil
-        requiresDATAppUpdate = false
+        connectsAutomatically = true
 
         let selector: DeviceSelector
-        if let selectedDeviceId {
-            selector = SpecificDeviceSelector(device: selectedDeviceId)
+        if let id = primaryDevice?.identifier {
+            selector = SpecificDeviceSelector(device: id)
         } else {
             selector = AutoDeviceSelector(wearables: wearables)
         }
@@ -281,12 +359,9 @@ final class WearablesManager {
 
             sessionErrorTask?.cancel()
             sessionErrorTask = Task { [weak self] in
-                for await err in errors {
+                for await error in errors {
                     guard let self, !Task.isCancelled else { return }
-                    if err == .datAppOnTheGlassesUpdateRequired {
-                        self.requiresDATAppUpdate = true
-                    }
-                    self.lastError = err.localizedDescription
+                    self.sessionFailed(error)
                 }
             }
 
@@ -295,8 +370,12 @@ final class WearablesManager {
                 for await state in states {
                     guard let self, !Task.isCancelled else { return }
                     self.sessionState = state
+                    Self.logger.info("Glasses session state: \(state.description, privacy: .public)")
                     switch state {
                     case .started:
+                        self.sessionTimeoutTask?.cancel()
+                        self.sessionProblem = nil
+                        self.quickRetries = 0
                         self.attachInputsIfNeeded(on: session)
                         await self.refreshMicrophonePermission()
                     case .stopped:
@@ -307,16 +386,57 @@ final class WearablesManager {
                 }
             }
 
+            sessionTimeoutTask?.cancel()
+            sessionTimeoutTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(20))
+                guard let self, !Task.isCancelled, self.deviceSession === session else { return }
+                self.closeSession()
+                if self.sessionProblem == nil {
+                    self.sessionProblem = .other("Your glasses didn't respond. Close and reopen them, then try again.")
+                }
+            }
+
             try session.start()
-        } catch DeviceSessionError.datAppOnTheGlassesUpdateRequired {
-            requiresDATAppUpdate = true
-            lastError = DeviceSessionError.datAppOnTheGlassesUpdateRequired.localizedDescription
         } catch {
-            lastError = "Session start failed: \(error.localizedDescription)"
+            // Let go of the dead session, or every later attempt would be ignored.
+            closeSession()
+            sessionFailed(error)
         }
     }
 
-    func stopSession() {
+    private func sessionFailed(_ error: DeviceSessionError) {
+        Self.logger.info("Glasses session: \(error.localizedDescription, privacy: .public)")
+        switch error {
+        case .dwaUnavailable: sessionProblem = .companionMissing
+        case .datAppOnTheGlassesUpdateRequired: sessionProblem = .companionOutdated
+        case .deviceNotWorn: sessionProblem = .notWorn
+        case .thermalCritical, .thermalEmergency: sessionProblem = .tooHot
+        case .batteryCritical, .peakPowerShutdown: sessionProblem = .lowBattery
+        case .insufficientSDKVersion: sessionProblem = .appOutdated
+        case .unexpectedError: sessionProblem = .other("Your glasses couldn't connect. Close and reopen them, then try again.")
+        case .sessionAlreadyExists, .noEligibleDevice, .sessionAlreadyStopped: retrySoon()
+        default: break // Warnings the user can't act on.
+        }
+    }
+
+    /// For failures that clear by themselves, such as an earlier session still closing.
+    private func retrySoon() {
+        guard quickRetries < 5 else { return }
+        quickRetries += 1
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            self?.connectIfPossible()
+        }
+    }
+
+    /// Disconnects because the user asked to; stays that way until they connect again.
+    public func disconnectGlasses() {
+        connectsAutomatically = false
+        closeSession()
+    }
+
+    private func closeSession() {
+        sessionTimeoutTask?.cancel()
         guard let session = deviceSession else { return }
         detachSpeech(from: session)
         detachInputs(from: session)
@@ -333,6 +453,7 @@ final class WearablesManager {
 
     private func cleanupStoppedSession(_ stopped: DeviceSession) {
         guard deviceSession === stopped else { return }
+        sessionTimeoutTask?.cancel()
         inputEventsTask?.cancel()
         inputEventsTask = nil
         inputTokens.clear()
@@ -357,7 +478,7 @@ final class WearablesManager {
             inputs.errorPublisher.listen { [weak self] err in
                 Task { @MainActor [weak self] in
                     self?.inputsAvailable = false
-                    self?.lastError = "Temple Inputs: \(err.localizedDescription) (Bluetooth AVRCP still active)"
+                    self?.lastError = "Gestures stopped working: \(err.localizedDescription)"
                 }
             }.store(in: inputTokens)
 
@@ -388,41 +509,32 @@ final class WearablesManager {
     private func handleInputEvent(_ event: InputEvent) {
         switch event {
         case .select:
-            lastInputLabel = "Temple Tap -> Play/Pause"
-            onAction?(.togglePlayPause)
+            onEvent?(.tap)
         case .nav(let direction, _, _):
             switch direction {
             case .right:
-                lastInputLabel = "Swipe Forward -> Next Track"
-                onAction?(.nextTrack)
+                onEvent?(.swipe(.forward))
             case .left:
-                lastInputLabel = "Swipe Back -> Previous Track"
-                onAction?(.previousTrack)
+                onEvent?(.swipe(.back))
             case .up:
-                lastInputLabel = "Nav Up -> Volume +5%"
-                onAction?(.volumeStep(5))
+                onEvent?(.swipe(.up))
             case .down:
-                lastInputLabel = "Nav Down -> Volume -5%"
-                onAction?(.volumeStep(-5))
+                onEvent?(.swipe(.down))
             }
         case .capture(let pressType, _, _):
             switch pressType {
             case .shortPress, .hold:
-                lastInputLabel = "Capture Press -> Voice Command"
-                onAction?(.triggerVoiceListening)
+                onEvent?(.capturePress)
             case .doublePress:
-                lastInputLabel = "Capture Double Press -> Next Track"
-                onAction?(.nextTrack)
+                onEvent?(.captureDoublePress)
             }
         case .button:
-            lastInputLabel = "Action Button -> Voice Command"
-            onAction?(.triggerVoiceListening)
+            onEvent?(.capturePress)
         case .back:
-            lastInputLabel = "Back -> Cancel / Stop"
             if isListeningForSpeech {
                 stopVoiceListening()
             } else {
-                onAction?(.stopOrCancel)
+                onEvent?(.back)
             }
         case .drag(let action, _, _, let dx, _, _, _):
             switch action {
@@ -432,12 +544,10 @@ final class WearablesManager {
                 dragAccumulator += dx
                 if dragAccumulator >= 0.15 {
                     dragAccumulator = 0
-                    lastInputLabel = "Temple Drag -> Volume +3%"
-                    onAction?(.volumeStep(3))
+                    onEvent?(.slide(.forward))
                 } else if dragAccumulator <= -0.15 {
                     dragAccumulator = 0
-                    lastInputLabel = "Temple Drag -> Volume -3%"
-                    onAction?(.volumeStep(-3))
+                    onEvent?(.slide(.back))
                 }
             case .up:
                 dragAccumulator = 0
@@ -449,9 +559,9 @@ final class WearablesManager {
 
     // MARK: - MWDATSpeech (On-Glasses Voice Commands)
 
-    func startVoiceListening() {
+    public func startVoiceListening() {
         guard let session = deviceSession, sessionState == .started else {
-            lastError = "Connect a Ray-Ban session before using glasses voice control"
+            lastError = "Connect your glasses to use voice control"
             return
         }
 
@@ -477,7 +587,7 @@ final class WearablesManager {
             speech.errorPublisher.listen { [weak self] error in
                 Task { @MainActor [weak self] in
                     self?.isListeningForSpeech = false
-                    self?.lastError = "Glasses Speech: \(error.localizedDescription)"
+                    self?.lastError = "Voice stopped: \(error.localizedDescription)"
                 }
             }.store(in: speechTokens)
 
@@ -487,22 +597,22 @@ final class WearablesManager {
                     if result.isFinal {
                         self.partialTranscript = ""
                         self.lastFinalTranscript = result.text
-                        self.onAction?(.voiceTranscript(text: result.text, isFinal: true, confidence: result.confidence))
+                        self.onEvent?(.transcript(result.text, isFinal: true))
                         speech.stop()
                     } else {
                         self.partialTranscript = result.text
-                        self.onAction?(.voiceTranscript(text: result.text, isFinal: false, confidence: result.confidence))
+                        self.onEvent?(.transcript(result.text, isFinal: false))
                     }
                 }
             }.store(in: speechTokens)
 
             speech.start()
         } catch {
-            lastError = "Glasses Speech unavailable: \(error.localizedDescription)"
+            lastError = "Voice isn't available: \(error.localizedDescription)"
         }
     }
 
-    func stopVoiceListening() {
+    public func stopVoiceListening() {
         speechCapability?.stop()
         isListeningForSpeech = false
         partialTranscript = ""
@@ -521,13 +631,14 @@ final class WearablesManager {
     // MARK: - Voice Invocations ("Hey Meta, start GlassMA")
 
     private func startVoiceInvocations(deviceIdentifier: DeviceIdentifier) {
+        guard let wearables else { return }
         do {
             let stream = try VoiceInvocationsStream(wearables: wearables)
             voiceInvocationsStream = stream
             voiceInvocationToken = stream.invocationsPublisher.listen { [weak self] invocation in
                 guard let launch = invocation as? LaunchApp else { return }
                 Task { @MainActor [weak self] in
-                    self?.onAction?(.voiceInvocationLaunched)
+                    self?.onEvent?(.launchedByVoice)
                     _ = await launch.responseHandle.sendSuccess(actionOutput: nil)
                 }
             }
@@ -544,98 +655,4 @@ final class WearablesManager {
         }
     }
 
-    // MARK: - Debug MockDeviceKit Simulator
-
-    #if DEBUG
-    func pairMockRayBanMeta() {
-        let kit = MockDeviceKit.shared
-        kit.enable()
-        do {
-            let device = try kit.pairGlasses(model: .rayBanMeta)
-            device.powerOn()
-            device.unfold()
-            device.don()
-            mockGlasses = device
-            mockEnabled = true
-            mockDonned = true
-            mockFolded = false
-            mockStatusMessage = "Mock Ray-Ban Meta paired, powered on & worn"
-        } catch {
-            mockStatusMessage = "Mock pair failed: \(error.localizedDescription)"
-        }
-    }
-
-    func disableMockDevice() {
-        mockGlasses?.doff()
-        mockGlasses?.fold()
-        mockGlasses?.powerOff()
-        mockGlasses = nil
-        MockDeviceKit.shared.disable()
-        mockEnabled = false
-        mockDonned = false
-        mockFolded = false
-        mockStatusMessage = "MockDeviceKit disabled"
-    }
-
-    func toggleMockDon() {
-        guard let mockGlasses else { return }
-        if mockDonned {
-            mockGlasses.doff()
-            mockDonned = false
-            mockStatusMessage = "Simulated: Glasses taken off (doff)"
-        } else {
-            mockGlasses.don()
-            mockDonned = true
-            mockStatusMessage = "Simulated: Glasses put on (don)"
-        }
-    }
-
-    func toggleMockFold() {
-        guard let mockGlasses else { return }
-        if mockFolded {
-            mockGlasses.unfold()
-            mockFolded = false
-            mockStatusMessage = "Simulated: Temples unfolded"
-        } else {
-            mockGlasses.fold()
-            mockFolded = true
-            mockStatusMessage = "Simulated: Temples folded"
-        }
-    }
-
-    func mockSelectTap() {
-        mockGlasses?.services.input.select()
-        mockStatusMessage = "Injected InputEvent.select"
-    }
-
-    func mockSwipeNext() {
-        mockGlasses?.services.input.navRight()
-        mockStatusMessage = "Injected InputEvent.nav(.right)"
-    }
-
-    func mockSwipePrevious() {
-        mockGlasses?.services.input.navLeft()
-        mockStatusMessage = "Injected InputEvent.nav(.left)"
-    }
-
-    func mockVolumeUp() {
-        mockGlasses?.services.input.navUp()
-        mockStatusMessage = "Injected InputEvent.nav(.up)"
-    }
-
-    func mockVolumeDown() {
-        mockGlasses?.services.input.navDown()
-        mockStatusMessage = "Injected InputEvent.nav(.down)"
-    }
-
-    func mockSpeechTranscript(_ text: String) {
-        mockGlasses?.services.speech.simulateTranscription(text: text, isFinal: true, confidence: 0.96)
-        mockStatusMessage = "Injected Speech: \"\(text)\""
-    }
-
-    func mockHeyMetaLaunch() {
-        _ = mockGlasses?.services.voiceInvocation.simulateLaunchAppAction()
-        mockStatusMessage = "Injected Hey Meta LaunchApp"
-    }
-    #endif
 }

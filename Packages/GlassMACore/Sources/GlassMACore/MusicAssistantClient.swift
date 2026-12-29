@@ -34,16 +34,26 @@ public actor MusicAssistantClient {
 
     private var connection: (any WebSocketConnection)?
     private var receiveTask: Task<Void, Never>?
-    private var handshakeContinuation: CheckedContinuation<MaServerInfo, Error>?
     private var pendingCommands: [String: CheckedContinuation<AnySendableJSON, Error>] = [:]
     private var partialArrays: [String: [Any]] = [:]
 
     private var serverBaseURL: String = ""
     private var authToken: String = ""
     private var shouldReconnect: Bool = false
+    private let reconnectPolicy: ReconnectPolicy
+    private var reconnectTask: Task<Void, Never>?
+    private var heartbeatTask: Task<Void, Never>?
+    /// Bumped for every socket, so callbacks from a replaced socket can be told apart and ignored.
+    private var generation = 0
 
-    public init(wsFactory: any WebSocketFactory) {
+    private static let handshakeTimeout: Double = 10
+    private static let commandTimeout: Double = 30
+    private static let heartbeatInterval: Double = 20
+    private static let pingTimeout: Double = 5
+
+    public init(wsFactory: any WebSocketFactory, reconnectPolicy: ReconnectPolicy = ReconnectPolicy()) {
         self.wsFactory = wsFactory
+        self.reconnectPolicy = reconnectPolicy
     }
 
     public func snapshots() -> AsyncStream<MusicAssistantSnapshot> {
@@ -68,149 +78,243 @@ public actor MusicAssistantClient {
         }
     }
 
+    // MARK: - Connection lifecycle
+
+    /// Connects once and throws if that fails. After a success, drops are repaired automatically.
+    @discardableResult
     public func connect(serverURL: String, token: String) async throws -> MaServerInfo {
-        await disconnectInternal(keepReconnect: false)
-        serverBaseURL = MaURLHelper.normalizeHTTPURL(serverURL)
-        authToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        shouldReconnect = true
-
-        guard let wsURL = URL(string: MaURLHelper.webSocketURL(from: serverBaseURL)) else {
-            throw TransportError.invalidURL(serverBaseURL)
-        }
-
-        snapshot.connectionState = .connecting
-        publishSnapshot()
-
-        let conn = try await wsFactory.connect(to: wsURL)
-        connection = conn
-
-        startReceiveLoop(conn)
-
-        let info: MaServerInfo
+        configure(serverURL: serverURL, token: token)
+        setState(.connecting)
         do {
-            info = try await awaitHandshake()
+            let info = try await establish()
+            shouldReconnect = true
+            await fetchInitialState()
+            return info
         } catch {
-            snapshot.connectionState = .error(message: error.localizedDescription, authRequired: false)
-            publishSnapshot()
-            await disconnectInternal(keepReconnect: false)
+            if !(error is CancellationError) { setState(failureState(for: error)) }
             throw error
         }
+    }
 
-        snapshot.serverInfo = info
-        if info.schemaVersion >= 28 {
-            if authToken.isEmpty {
-                let msg = "Sign in or provide a Music Assistant access token"
-                snapshot.connectionState = .error(message: msg, authRequired: true)
-                publishSnapshot()
-                await disconnectInternal(keepReconnect: false)
-                throw MusicAssistantError(msg)
+    /// Connects in the background and keeps trying until it succeeds, `disconnect()` is called,
+    /// or the server rejects the token.
+    public func start(serverURL: String, token: String) {
+        configure(serverURL: serverURL, token: token)
+        shouldReconnect = true
+        setState(.connecting)
+        scheduleReconnect(immediately: true)
+    }
+
+    /// Opens an unauthenticated connection, for the sign-in commands only.
+    func connectAnonymously(serverURL: String) async throws -> MaServerInfo {
+        configure(serverURL: serverURL, token: "")
+        return try await establish(authenticate: false)
+    }
+
+    /// Call when the app returns to the foreground or the network changes. iOS closes the sockets
+    /// of a suspended app, and a dead one is otherwise only noticed at the next heartbeat.
+    public func resume() async {
+        guard shouldReconnect else { return }
+        if let conn = connection {
+            guard case .connected = snapshot.connectionState else { return }
+            await probe(conn, generation: generation)
+        } else {
+            reconnectTask?.cancel()
+            reconnectTask = nil
+            scheduleReconnect(immediately: true)
+        }
+    }
+
+    public func disconnect() {
+        shouldReconnect = false
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        dropConnection(error: CancellationError())
+        snapshot = MusicAssistantSnapshot()
+        publishSnapshot()
+    }
+
+    private func configure(serverURL: String, token: String) {
+        shouldReconnect = false
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        dropConnection(error: CancellationError())
+        serverBaseURL = MaURLHelper.normalizeHTTPURL(serverURL)
+        authToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func establish(authenticate: Bool = true) async throws -> MaServerInfo {
+        dropConnection(error: CancellationError())
+        let gen = generation
+
+        guard let wsURL = URL(string: MaURLHelper.webSocketURL(from: serverBaseURL)), wsURL.host != nil else {
+            throw TransportError.invalidURL(serverBaseURL)
+        }
+        let conn = try await wsFactory.connect(to: wsURL)
+        do {
+            let info = try await conn.withDeadline(Self.handshakeTimeout, waitingFor: "the server") {
+                try await receiveServerInfo(conn)
             }
-            snapshot.connectionState = .authenticating
-            publishSnapshot()
-            do {
-                let res = try await sendCommand("auth", args: ["token": authToken])
-                if let ok = res.value as? Bool, ok == false {
-                    throw MusicAssistantError("Authentication failed — invalid or expired token")
-                }
-            } catch {
-                snapshot.connectionState = .error(message: error.localizedDescription, authRequired: true)
-                publishSnapshot()
-                await disconnectInternal(keepReconnect: false)
-                throw error
+            guard gen == generation else { throw CancellationError() }
+
+            connection = conn
+            snapshot.serverInfo = info
+            startReceiveLoop(conn, generation: gen)
+
+            if authenticate {
+                if info.schemaVersion >= 28 { try await authenticateConnection() }
+                guard gen == generation else { throw CancellationError() }
+                setState(.connected(info))
+                startHeartbeat(conn, generation: gen)
+            }
+            return info
+        } catch {
+            if gen == generation { dropConnection(error: error) }
+            await conn.close(reason: "Client disconnect")
+            throw gen == generation || gen + 1 == generation ? error : CancellationError()
+        }
+    }
+
+    /// The server introduces itself with the first message on every new socket.
+    private func receiveServerInfo(_ conn: any WebSocketConnection) async throws -> MaServerInfo {
+        while true {
+            guard case .text(let text) = try await conn.receive() else { continue }
+            let data = Data(text.utf8)
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               obj["server_id"] != nil, obj["schema_version"] != nil
+            {
+                return try decoder.decode(MaServerInfo.self, from: data)
             }
         }
-
-        snapshot.connectionState = .connected(info)
-        publishSnapshot()
-        await fetchInitialState()
-        return info
     }
 
-    public func disconnect() async {
-        await disconnectInternal(keepReconnect: false)
-        snapshot.connectionState = .disconnected
+    private struct AuthRejected: Error, LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    private func authenticateConnection() async throws {
+        guard !authToken.isEmpty else { throw AuthRejected(message: "Sign in to continue") }
+        setState(.authenticating)
+        do {
+            let result = try await sendCommand("auth", args: ["token": authToken])
+            if result.value as? Bool == false { throw AuthRejected(message: "Your sign-in has expired") }
+        } catch let error as MusicAssistantError where error.errorCode != nil {
+            throw AuthRejected(message: "Your sign-in has expired")
+        }
+    }
+
+    private func failureState(for error: Error) -> MaConnectionState {
+        .error(message: ConnectionErrorText.describe(error), authRequired: error is AuthRejected)
+    }
+
+    private func setState(_ state: MaConnectionState) {
+        guard snapshot.connectionState != state else { return }
+        snapshot.connectionState = state
         publishSnapshot()
     }
 
-    private func disconnectInternal(keepReconnect: Bool) async {
-        shouldReconnect = keepReconnect
+    /// Detaches the current socket and fails whatever was waiting on it.
+    private func dropConnection(error: Error) {
+        generation += 1
         receiveTask?.cancel()
         receiveTask = nil
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
         if let conn = connection {
             connection = nil
-            await conn.close(reason: "Client disconnect")
-        }
-        failAllPending(MusicAssistantError("Disconnected"))
-    }
-
-    private func failAllPending(_ error: Error) {
-        if let hs = handshakeContinuation {
-            handshakeContinuation = nil
-            hs.resume(throwing: error)
+            Task { await conn.close(reason: "Client disconnect") }
         }
         let pending = pendingCommands
         pendingCommands.removeAll()
         partialArrays.removeAll()
-        for cont in pending.values {
-            cont.resume(throwing: error)
-        }
+        for cont in pending.values { cont.resume(throwing: error) }
     }
 
-    private func awaitHandshake() async throws -> MaServerInfo {
-        if let info = snapshot.serverInfo, handshakeContinuation == nil {
-            return info
-        }
-        return try await withCheckedThrowingContinuation { cont in
-            self.handshakeContinuation = cont
-        }
-    }
-
-    private func startReceiveLoop(_ conn: any WebSocketConnection) {
-        receiveTask?.cancel()
+    private func startReceiveLoop(_ conn: any WebSocketConnection, generation gen: Int) {
         receiveTask = Task { [weak self] in
             while !Task.isCancelled {
                 do {
                     let msg = try await conn.receive()
                     if case .text(let text) = msg {
-                        await self?.handleIncomingText(text)
+                        await self?.handleIncomingText(text, generation: gen)
                     }
                 } catch {
-                    await self?.handleSocketEnded(error)
-                    break
+                    await self?.connectionEnded(error, generation: gen)
+                    return
                 }
             }
         }
     }
 
-    private func handleSocketEnded(_ error: Error) {
-        failAllPending(error)
-        if connection != nil {
-            connection = nil
-            if case .error = snapshot.connectionState {
-                // Keep existing auth error
-            } else {
-                snapshot.connectionState = .error(message: error.localizedDescription, authRequired: false)
-                publishSnapshot()
+    private func connectionEnded(_ error: Error, generation gen: Int) {
+        guard gen == generation else { return }
+        dropConnection(error: error)
+        guard shouldReconnect else { return }
+        setState(.reconnecting(reason: ConnectionErrorText.describe(error)))
+        scheduleReconnect(immediately: true)
+    }
+
+    private func scheduleReconnect(immediately: Bool) {
+        guard shouldReconnect, reconnectTask == nil else { return }
+        reconnectTask = Task { [weak self] in await self?.runReconnectLoop(immediately: immediately) }
+    }
+
+    private func runReconnectLoop(immediately: Bool) async {
+        var attempt = 0
+        while !Task.isCancelled {
+            if attempt > 0 || !immediately {
+                try? await reconnectPolicy.sleep(attempt: max(0, attempt - 1))
+                if Task.isCancelled { return }
+            }
+            do {
+                _ = try await establish()
+                if Task.isCancelled { return }
+                reconnectTask = nil
+                if connection == nil {
+                    // Dropped again before this loop finished.
+                    scheduleReconnect(immediately: false)
+                } else {
+                    await fetchInitialState()
+                }
+                return
+            } catch {
+                if Task.isCancelled { return }
+                if error is AuthRejected {
+                    shouldReconnect = false
+                    reconnectTask = nil
+                    setState(failureState(for: error))
+                    return
+                }
+                setState(.reconnecting(reason: ConnectionErrorText.describe(error)))
+                attempt += 1
             }
         }
     }
 
-    private func handleIncomingText(_ text: String) {
-        guard let data = text.data(using: .utf8),
+    private func startHeartbeat(_ conn: any WebSocketConnection, generation gen: Int) {
+        heartbeatTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(Self.heartbeatInterval * 1_000_000_000))
+                if Task.isCancelled { return }
+                await self?.probe(conn, generation: gen)
+            }
+        }
+    }
+
+    private func probe(_ conn: any WebSocketConnection, generation gen: Int) async {
+        do {
+            try await conn.withDeadline(Self.pingTimeout, waitingFor: "the server") { try await conn.ping() }
+        } catch {
+            connectionEnded(error, generation: gen)
+        }
+    }
+
+    private func handleIncomingText(_ text: String, generation gen: Int) {
+        guard gen == generation,
+              let data = text.data(using: .utf8),
               let rawObj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return }
-
-        // Initial ServerInfoMessage
-        if rawObj["server_id"] != nil && rawObj["schema_version"] != nil {
-            if let info = try? decoder.decode(MaServerInfo.self, from: data) {
-                snapshot.serverInfo = info
-                if let hs = handshakeContinuation {
-                    handshakeContinuation = nil
-                    hs.resume(returning: info)
-                }
-            }
-            return
-        }
 
         // Command result message
         if let messageId = rawObj["message_id"] as? String {
@@ -313,7 +417,8 @@ public actor MusicAssistantClient {
     }
 
     @discardableResult
-    public func sendCommand(_ command: String, args: [String: Any] = [:]) async throws -> AnySendableJSON {
+    public func sendCommand(_ command: String, args: [String: any Sendable] = [:]) async throws -> AnySendableJSON {
+        if connection == nil, shouldReconnect { await waitForReconnect() }
         guard let conn = connection else {
             throw MusicAssistantError("Not connected to Music Assistant")
         }
@@ -338,7 +443,18 @@ public actor MusicAssistantClient {
                 } catch {
                     self.failSingleCommand(messageId, error: error)
                 }
+                try? await Task.sleep(nanoseconds: UInt64(Self.commandTimeout * 1_000_000_000))
+                self.failSingleCommand(messageId, error: TransportError.timeout(command))
             }
+        }
+    }
+
+    /// A gesture on the glasses can wake the app with a dead socket; give the repair a moment.
+    private func waitForReconnect() async {
+        for _ in 0..<50 {
+            if case .connected = snapshot.connectionState { return }
+            guard shouldReconnect else { return }
+            try? await Task.sleep(nanoseconds: 100_000_000)
         }
     }
 
@@ -488,59 +604,3 @@ public struct AnySendableJSON: @unchecked Sendable {
     public let value: Any?
     public init(_ value: Any?) { self.value = value }
 }
-
-#if canImport(Darwin)
-public enum MusicAssistantAuthHelper {
-    /// Logs in via `POST /auth/login` and exchanges the session token for a long-lived token.
-    public static func loginAndCreateLongLivedToken(
-        serverURL: String,
-        username: String,
-        password: String,
-        tokenName: String = "GlassMA (Ray-Ban Meta Gen 2)"
-    ) async throws -> String {
-        let base = MaURLHelper.normalizeHTTPURL(serverURL)
-        guard let loginURL = URL(string: "\(base)/auth/login") else {
-            throw TransportError.invalidURL(base)
-        }
-        var req = URLRequest(url: loginURL)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let bodyObj: [String: Any] = [
-            "username": username,
-            "password": password,
-            "credentials": ["username": username, "password": password],
-        ]
-        req.httpBody = try JSONSerialization.data(withJSONObject: bodyObj)
-
-        let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse else {
-            throw MusicAssistantError("Invalid HTTP response from Music Assistant")
-        }
-        if http.statusCode == 401 {
-            throw MusicAssistantError("Invalid username or password")
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            throw TransportError.httpError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
-        }
-        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let sessionToken = (obj["token"] as? String) ?? (obj["access_token"] as? String)
-        else {
-            throw MusicAssistantError("Login response did not contain an access token")
-        }
-
-        // Best-effort upgrade to a long-lived token
-        let tempClient = MusicAssistantClient(wsFactory: URLSessionWebSocketFactory())
-        do {
-            _ = try await tempClient.connect(serverURL: base, token: sessionToken)
-            let created = try await tempClient.sendCommand("auth/token/create", args: ["name": tokenName])
-            await tempClient.disconnect()
-            if let longLived = created.value as? String, !longLived.isEmpty {
-                return longLived
-            }
-        } catch {
-            await tempClient.disconnect()
-        }
-        return sessionToken
-    }
-}
-#endif

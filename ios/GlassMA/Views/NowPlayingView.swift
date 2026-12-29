@@ -1,274 +1,209 @@
 import GlassMACore
-import MWDATCore
 import SwiftUI
 
 struct NowPlayingView: View {
     @Bindable var coordinator: GlassMACoordinator
-    let onOpenSetup: () -> Void
-    let onOpenPlayers: () -> Void
 
-    @State private var typedCommand: String = ""
+    @State private var showsPlayers = false
+    @State private var showsGlasses = false
+    @State private var scrubPosition: Double?
+    @State private var volumeDraft: Double?
+
+    private var track: MaNowPlaying? {
+        coordinator.nowPlaying.flatMap { $0.title == "Nothing Playing" ? nil : $0 }
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                glassesStatusCard
-                if case .error(_, let authRequired) = coordinator.maSnapshot.connectionState, authRequired {
-                    authReminderBanner
-                }
-                nowPlayingCard
-                voiceControlCard
-            }
-            .padding()
+        VStack(spacing: 0) {
+            Spacer(minLength: 8)
+            Artwork(url: track?.artworkUrl, cornerRadius: 16)
+                .aspectRatio(1, contentMode: .fit)
+                .frame(maxWidth: 420)
+                .shadow(color: .black.opacity(track == nil ? 0 : 0.25), radius: 20, y: 10)
+            Spacer(minLength: 20)
+            titles
+            progress.padding(.top, 16)
+            transport.padding(.top, 8)
+            volume.padding(.top, 16)
+            Spacer(minLength: 16)
+            footer
         }
-        .navigationTitle("GlassMA")
+        .padding(.horizontal, 28)
+        .padding(.bottom, 12)
+        .frame(maxWidth: 520)
+        .frame(maxWidth: .infinity)
         .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private var glassesStatusCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                Image(systemName: "eyeglasses")
-                    .font(.title2)
-                    .foregroundStyle(.cyan)
-                    .frame(width: 42, height: 42)
-                    .background(Color.cyan.opacity(0.15), in: Circle())
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(coordinator.wearables.primaryDevice?.name ?? "Ray-Ban Meta Gen 2")
-                        .font(.headline)
-                        .lineLimit(1)
-                    Text("DAT: \(String(describing: coordinator.wearables.sessionState)) · \(coordinator.audioStatus.activeRouteName)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer()
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Image("Logo").resizable().scaledToFit().frame(height: 22).accessibilityLabel("GlassMA")
             }
-
-            HStack(spacing: 8) {
-                if coordinator.wearables.registrationState != .registered {
-                    Button("Pair Meta AI", action: onOpenSetup)
-                        .buttonStyle(.borderedProminent)
-                        .frame(maxWidth: .infinity)
-                } else if coordinator.wearables.sessionState != .started {
-                    Button("Connect Glasses") { coordinator.wearables.startSession() }
-                        .buttonStyle(.borderedProminent)
-                        .frame(maxWidth: .infinity)
-                } else {
-                    Button("End Session") { coordinator.wearables.stopSession() }
-                        .buttonStyle(.bordered)
-                        .frame(maxWidth: .infinity)
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    if coordinator.glasses.setupStep == .ready { showsGlasses = true } else { coordinator.showsGlassesSetup = true }
+                } label: {
+                    Image(systemName: "eyeglasses")
+                        .foregroundStyle(coordinator.glasses.isActive ? Color.accentColor : .secondary)
                 }
-
-                if coordinator.sendspinState.status == .connected {
-                    Button("Stream Here") { coordinator.transferToGlasses() }
-                        .buttonStyle(.bordered)
-                        .frame(maxWidth: .infinity)
-                } else {
-                    Button("Join Sendspin") { coordinator.connectSendspin() }
-                        .buttonStyle(.bordered)
-                        .frame(maxWidth: .infinity)
-                }
-            }
-
-            HStack(spacing: 6) {
-                if coordinator.wearables.inputsAvailable {
-                    TagBadge(text: "Temple Inputs Ready")
-                }
-                if coordinator.sendspinState.clockSynced {
-                    TagBadge(text: String(format: "Sync %.1f ms", coordinator.sendspinState.rttMs))
-                }
-                if coordinator.audioStatus.isRayBanAudioActive {
-                    TagBadge(text: "A2DP Ray-Ban")
-                }
-            }
-
-            if let input = coordinator.wearables.lastInputLabel {
-                Text("Last gesture: \(input)")
-                    .font(.caption)
-                    .foregroundStyle(.cyan)
+                .accessibilityLabel("Glasses")
+                .accessibilityValue(coordinator.glasses.statusLabel)
             }
         }
-        .padding()
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
-    }
-
-    private var authReminderBanner: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Sign in to Music Assistant")
-                    .font(.subheadline.weight(.semibold))
-                Text("Connect your server in Setup to browse library & rooms.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        .sheet(isPresented: $showsPlayers) {
+            NavigationStack {
+                PlayersView(coordinator: coordinator)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { doneButton { showsPlayers = false } }
             }
-            Spacer()
-            Button("Setup", action: onOpenSetup)
-                .buttonStyle(.borderedProminent)
+            .presentationDetents([.medium, .large])
         }
-        .padding()
-        .background(Color.cyan.opacity(0.15), in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    private var nowPlayingCard: some View {
-        let np = coordinator.nowPlaying
-        return VStack(spacing: 14) {
-            HStack {
-                Button(action: onOpenPlayers) {
-                    Label(np?.playerName ?? coordinator.sendspinState.playerName, systemImage: "arrow.left.arrow.right")
-                        .font(.caption.weight(.medium))
-                }
-                .buttonStyle(.bordered)
-                Spacer()
-                if coordinator.sendspinState.isStreamingAudio {
-                    TagBadge(text: "LIVE PCM")
-                }
+        .sheet(isPresented: $showsGlasses) {
+            NavigationStack {
+                GlassesSettingsView(coordinator: coordinator)
+                    .toolbar { doneButton { showsGlasses = false } }
             }
-
-            Group {
-                if let artStr = np?.artworkUrl, let url = URL(string: artStr) {
-                    AsyncImage(url: url) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
-                        artworkPlaceholder
-                    }
-                } else {
-                    artworkPlaceholder
-                }
-            }
-            .frame(width: 230, height: 230)
-            .clipShape(RoundedRectangle(cornerRadius: 20))
-
-            VStack(spacing: 4) {
-                Text(np?.title ?? "Nothing Playing")
-                    .font(.title3.weight(.bold))
-                    .lineLimit(1)
-                let subtitle = [np?.artist, np?.album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-                Text(subtitle.isEmpty ? "Pick a track in Library or speak a command" : subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            HStack(spacing: 24) {
-                Button { coordinator.toggleShuffle() } label: {
-                    Image(systemName: "shuffle")
-                        .foregroundStyle(np?.shuffleEnabled == true ? Color.cyan : Color.secondary)
-                }
-                Button { coordinator.previousTrack() } label: {
-                    Image(systemName: "backward.fill").font(.title2)
-                }
-                Button { coordinator.togglePlayPause() } label: {
-                    Image(systemName: np?.isPlaying == true ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.system(size: 56))
-                        .foregroundStyle(.cyan)
-                }
-                Button { coordinator.nextTrack() } label: {
-                    Image(systemName: "forward.fill").font(.title2)
-                }
-                Button { coordinator.cycleRepeat() } label: {
-                    let rep = np?.repeatMode.lowercased() ?? "off"
-                    Image(systemName: rep == "one" ? "repeat.1" : "repeat")
-                        .foregroundStyle(rep != "off" ? Color.cyan : Color.secondary)
-                }
-            }
-
-            let vol = Double(np?.volume ?? coordinator.sendspinState.volume)
-            let muted = np?.muted ?? coordinator.sendspinState.muted
-            HStack(spacing: 10) {
-                Button { coordinator.setMute(!muted) } label: {
-                    Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .foregroundStyle(muted ? Color.secondary : Color.cyan)
-                }
-                Slider(
-                    value: Binding(
-                        get: { vol },
-                        set: { coordinator.setVolume(Int($0)) }
-                    ),
-                    in: 0...100
-                )
-                Text("\(Int(vol))%")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(width: 38, alignment: .trailing)
-            }
-        }
-        .padding(18)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 24))
-    }
-
-    private var artworkPlaceholder: some View {
-        ZStack {
-            LinearGradient(colors: [.cyan.opacity(0.25), .purple.opacity(0.25)], startPoint: .topLeading, endPoint: .bottomTrailing)
-            Image(systemName: "music.note")
-                .font(.system(size: 64))
-                .foregroundStyle(.cyan.opacity(0.8))
+            .presentationDetents([.medium, .large])
         }
     }
 
-    private var voiceControlCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Hands-Free Voice Control")
-                .font(.headline)
-            Text("Try \"Play Daft Punk\", \"What's playing\", \"Volume 60\", or \"Transfer to Living Room\".")
-                .font(.caption)
+    private func doneButton(_ action: @escaping () -> Void) -> some ToolbarContent {
+        ToolbarItem(placement: .confirmationAction) { Button("Done", action: action) }
+    }
+
+    private var titles: some View {
+        VStack(spacing: 4) {
+            Text(track?.title ?? "Nothing playing")
+                .font(.title2.weight(.bold))
+                .lineLimit(1)
+            Text(track?.artist ?? "Pick something from your library")
+                .font(.body)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
 
-            Button {
-                coordinator.triggerGlassesVoiceListening()
-            } label: {
-                Label(
-                    coordinator.wearables.isListeningForSpeech ? "Listening on Glasses… Tap to Stop" : "Listen on Ray-Ban Microphone",
-                    systemImage: coordinator.wearables.isListeningForSpeech ? "mic.slash.fill" : "mic.fill"
-                )
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(coordinator.wearables.isListeningForSpeech ? .purple : .cyan)
-
-            if !coordinator.wearables.partialTranscript.isEmpty {
-                Text("Hearing: \"\(coordinator.wearables.partialTranscript)\"")
-                    .font(.subheadline)
-                    .foregroundStyle(.purple)
-            }
-            if let status = coordinator.lastVoiceStatus {
-                Text(status)
-                    .font(.caption)
-                    .foregroundStyle(.green)
-            }
-
-            HStack {
-                TextField("Or type a voice command…", text: $typedCommand)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit(runTypedCommand)
-                Button(action: runTypedCommand) {
-                    Image(systemName: "paperplane.fill")
+    private var progress: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let duration = Double(track?.durationSeconds ?? 0)
+            let position = scrubPosition ?? elapsed(at: context.date, limit: duration)
+            VStack(spacing: 2) {
+                Slider(
+                    value: Binding(get: { min(position, max(duration, 1)) }, set: { scrubPosition = $0 }),
+                    in: 0...max(duration, 1)
+                ) { editing in
+                    if !editing, let target = scrubPosition {
+                        coordinator.seek(to: Int(target))
+                        scrubPosition = nil
+                    }
                 }
-                .buttonStyle(.bordered)
-                .disabled(typedCommand.trimmingCharacters(in: .whitespaces).isEmpty)
+                .accessibilityLabel("Position")
+                .accessibilityValue(Self.time(position))
+                HStack {
+                    Text(Self.time(position))
+                    Spacer()
+                    Text(Self.time(duration))
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            }
+            .disabled(duration == 0)
+            .opacity(duration == 0 ? 0.4 : 1)
+        }
+    }
+
+    private func elapsed(at date: Date, limit: Double) -> Double {
+        guard let track else { return 0 }
+        let since = track.isPlaying ? max(0, date.timeIntervalSince(coordinator.elapsedMeasuredAt)) : 0
+        return min(track.elapsedSeconds + since, limit)
+    }
+
+    private static func time(_ seconds: Double) -> String {
+        Duration.seconds(Int(seconds)).formatted(.time(pattern: .minuteSecond))
+    }
+
+    private var transport: some View {
+        HStack {
+            toggle("shuffle", "Shuffle", isOn: track?.shuffleEnabled == true, action: coordinator.toggleShuffle)
+            Spacer()
+            control("backward.fill", "Previous", size: 26, action: coordinator.previousTrack)
+            Spacer()
+            control(track?.isPlaying == true ? "pause.circle.fill" : "play.circle.fill",
+                    track?.isPlaying == true ? "Pause" : "Play", size: 66, action: coordinator.togglePlayPause)
+                .foregroundStyle(Color.accentColor)
+            Spacer()
+            control("forward.fill", "Next", size: 26, action: coordinator.nextTrack)
+            Spacer()
+            let mode = track?.repeatMode.lowercased() ?? "off"
+            toggle(mode == "one" ? "repeat.1" : "repeat", "Repeat", isOn: mode != "off", action: coordinator.cycleRepeat)
+        }
+        .buttonStyle(.plain)
+        .disabled(track == nil)
+        .opacity(track == nil ? 0.4 : 1)
+    }
+
+    private func control(_ symbol: String, _ label: String, size: CGFloat, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: size)).frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel(label)
+    }
+
+    private func toggle(_ symbol: String, _ label: String, isOn: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(isOn ? Color.accentColor : .secondary)
+                .frame(width: 44, height: 44)
+        }
+        .accessibilityLabel(label)
+        .accessibilityValue(isOn ? "On" : "Off")
+    }
+
+    private var volume: some View {
+        let level = volumeDraft ?? Double(coordinator.nowPlaying?.volume ?? coordinator.sendspinState.volume)
+        let muted = coordinator.nowPlaying?.muted ?? coordinator.sendspinState.muted
+        return HStack(spacing: 12) {
+            Button { coordinator.setMute(!muted) } label: {
+                Image(systemName: muted ? "speaker.slash.fill" : "speaker.fill").frame(width: 28, height: 44)
+            }
+            .accessibilityLabel(muted ? "Unmute" : "Mute")
+            Slider(value: Binding(get: { level }, set: { volumeDraft = $0 }), in: 0...100) { editing in
+                if !editing, let target = volumeDraft {
+                    coordinator.setVolume(Int(target))
+                    volumeDraft = nil
+                }
+            }
+            .accessibilityLabel("Volume")
+            Image(systemName: "speaker.wave.3.fill").accessibilityHidden(true)
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .buttonStyle(.plain)
+    }
+
+    private var footer: some View {
+        HStack {
+            Button { showsPlayers = true } label: {
+                Label(coordinator.nowPlaying?.playerName ?? "Choose a player", systemImage: "hifispeaker.fill")
+                    .lineLimit(1)
+            }
+            .accessibilityHint("Chooses where music plays")
+            Spacer()
+            Button { coordinator.triggerGlassesVoiceListening() } label: {
+                if coordinator.glasses.isListeningForSpeech {
+                    Label(coordinator.glasses.partialTranscript.isEmpty ? "Listening…" : coordinator.glasses.partialTranscript,
+                          systemImage: "waveform")
+                        .symbolEffect(.variableColor.iterative)
+                        .lineLimit(1)
+                } else {
+                    Label("Speak", systemImage: "mic.fill")
+                }
             }
         }
-        .padding()
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
-    }
-
-    private func runTypedCommand() {
-        let trimmed = typedCommand.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        coordinator.executeVoiceTranscript(trimmed)
-        typedCommand = ""
-    }
-}
-
-private struct TagBadge: View {
-    let text: String
-    var body: some View {
-        Text(text)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(.cyan)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(Color.cyan.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+        .font(.subheadline.weight(.medium))
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
     }
 }

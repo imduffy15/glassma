@@ -5,6 +5,8 @@ public enum MaConnectionState: Equatable, Sendable {
     case connecting
     case authenticating
     case connected(MaServerInfo)
+    /// The connection dropped, or the server isn't reachable yet; retrying automatically.
+    case reconnecting(reason: String)
     case error(message: String, authRequired: Bool)
 }
 
@@ -569,6 +571,16 @@ public enum MaURLHelper {
         return "http://\(trimmed)"
     }
 
+    /// Addresses to try for what the user typed: as given, or with the usual ports filled in.
+    public static func candidateURLs(for input: String) -> [String] {
+        let typed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty else { return [] }
+        let normalized = normalizeHTTPURL(typed)
+        if typed.contains("://") || URLComponents(string: normalized)?.port != nil { return [normalized] }
+        let host = normalized.dropFirst("http://".count)
+        return ["http://\(host):8095", "https://\(host)"]
+    }
+
     public static func webSocketURL(from serverURL: String) -> String {
         let base = normalizeHTTPURL(serverURL)
         let ws: String
@@ -582,11 +594,9 @@ public enum MaURLHelper {
         return ws.hasSuffix("/ws") ? ws : "\(ws)/ws"
     }
 
-    public static func deriveSendspinURL(from serverURL: String) -> String {
-        let base = normalizeHTTPURL(serverURL)
-        guard let components = URLComponents(string: base), let host = components.host, !host.isEmpty else {
-            return "ws://192.168.20.235:8927/sendspin"
-        }
+    /// Address of the standalone Sendspin port, for servers without the `/sendspin` proxy.
+    public static func deriveSendspinURL(from serverURL: String) -> String? {
+        guard let host = URLComponents(string: normalizeHTTPURL(serverURL))?.host, !host.isEmpty else { return nil }
         return "ws://\(host):8927/sendspin"
     }
 

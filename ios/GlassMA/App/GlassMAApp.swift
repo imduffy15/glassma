@@ -1,34 +1,21 @@
-import MWDATCore
 import SwiftUI
 
 @main
 struct GlassMAApp: App {
-    @State private var coordinator: GlassMACoordinator
-
-    init() {
-        var configError: String?
-        do {
-            try Wearables.configure()
-        } catch {
-            configError = "Wearables.configure() failed: \(error.localizedDescription)"
-            #if DEBUG
-            NSLog("[GlassMA] \(configError ?? "")")
-            #endif
-        }
-        let coord = GlassMACoordinator()
-        if let configError {
-            coord.wearables.lastError = configError
-        }
-        self._coordinator = State(wrappedValue: coord)
-    }
+    /// Nil while hosting unit tests, which bring their own glasses manager.
+    @State private var coordinator = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+        ? GlassMACoordinator() : nil
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
-            MainTabView(coordinator: coordinator)
-                .preferredColorScheme(.dark)
-                .onOpenURL { url in
-                    coordinator.wearables.handleIncomingURL(url)
-                }
+            if let coordinator {
+                RootView(coordinator: coordinator)
+                    .onOpenURL { coordinator.glasses.handleIncomingURL($0) }
+                    .onChange(of: scenePhase) { _, phase in
+                        if phase == .active { coordinator.resumeConnections() }
+                    }
+            }
         }
     }
 }
