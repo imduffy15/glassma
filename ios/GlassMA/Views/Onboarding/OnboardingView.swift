@@ -57,12 +57,15 @@ private struct ServerStep: View {
     @State private var address = ""
     @State private var checking: String?
     @State private var errorMessage: String?
+    @State private var confirming: DiscoveredServer?
 
     var body: some View {
         Form {
             Section {
                 ForEach(browser.servers) { server in
-                    Button { check([server.url], label: server.url) } label: {
+                    Button {
+                        if server.needsConfirmation { confirming = server } else { check([server.url], label: server.url) }
+                    } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(server.name).foregroundStyle(Color.primary)
@@ -111,6 +114,13 @@ private struct ServerStep: View {
         }
         .disabled(checking != nil)
         .navigationTitle("Your Server")
+        .alert("Is this your server?", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+               presenting: confirming) { server in
+            Button("Continue") { check([server.url], label: server.url) }
+            Button("Cancel", role: .cancel) {}
+        } message: { server in
+            Text("\(server.url)\nIt's outside your home network. Only sign in if you recognise the address.")
+        }
         .onAppear {
             if address.isEmpty { address = coordinator.settings.serverURL }
             browser.start()
@@ -144,6 +154,9 @@ private struct ServerStep: View {
             errorMessage = candidates.contains { $0.contains(":8123") }
                 ? "Port 8123 is Home Assistant. Music Assistant usually uses 8095."
                 : firstError.map(ConnectionErrorText.describe)
+            if candidates == ["https://" + address.trimmingCharacters(in: .whitespacesAndNewlines)], let message = errorMessage {
+                errorMessage = message + ". If your server doesn't use HTTPS, start the address with http://."
+            }
         }
     }
 }

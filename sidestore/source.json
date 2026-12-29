@@ -1,17 +1,17 @@
 {
   "name": "GlassMA",
-  "subtitle": "Music Assistant for Meta Ray-Ban Gen 2",
-  "description": "Connect Meta Ray-Ban Gen 2 glasses to Music Assistant via Sendspin audio streaming, temple controls, and hands-free voice commands.",
+  "subtitle": "Music Assistant on your glasses",
+  "description": "Play, browse and control your Music Assistant library from Meta AI glasses.",
   "website": "https://github.com/imduffy15/glassma",
-  "tintColor": "#38BDF8",
+  "tintColor": "#F09A24",
   "apps": [
     {
       "name": "GlassMA",
       "bundleIdentifier": "ie.ianduffy.glassma",
       "developerName": "Ian Duffy",
-      "subtitle": "Music Assistant for Meta Ray-Ban Gen 2",
-      "localizedDescription": "Stream synchronized PCM audio from Music Assistant directly to your Meta Ray-Ban Gen 2 glasses via Sendspin, control rooms with temple gestures and hands-free voice commands, and browse your library from iOS.",
-      "tintColor": "#38BDF8",
+      "subtitle": "Music Assistant on your glasses",
+      "localizedDescription": "Your Music Assistant library, on your glasses.\n\nListen in sync with the speakers around your home. Tap the temple to pause, swipe to skip, or just ask for a song. Sign in with Home Assistant.\n\nNeeds a Music Assistant server and Meta AI glasses. An independent app, not affiliated with Meta, Music Assistant or Home Assistant.",
+      "tintColor": "#F09A24",
       "category": "entertainment",
       "versions": [
         {
@@ -25,11 +25,19 @@
       "appPermissions": {
         "entitlements": [],
         "privacy": {
-          "NSBluetoothAlwaysUsageDescription": "Connect to your Meta Ray-Ban Gen 2 glasses for hands-free Music Assistant control and audio streaming.",
-          "NSMicrophoneUsageDescription": "Use microphone access for hands-free Music Assistant voice commands.",
-          "NSLocalNetworkUsageDescription": "Connect to your local Music Assistant and Sendspin servers over Wi-Fi."
+          "NSBluetoothAlwaysUsageDescription": "GlassMA connects to your glasses over Bluetooth for gestures and voice control.",
+          "NSMicrophoneUsageDescription": "GlassMA listens for voice commands when you ask it to.",
+          "NSLocalNetworkUsageDescription": "GlassMA finds and connects to the Music Assistant server on your network."
         }
-      }
+      },
+      "iconURL": "https://raw.githubusercontent.com/imduffy15/glassma/main/ios/GlassMA/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+      "screenshotURLs": [
+        "https://raw.githubusercontent.com/imduffy15/glassma/main/docs/screenshots/listen.png",
+        "https://raw.githubusercontent.com/imduffy15/glassma/main/docs/screenshots/library.png",
+        "https://raw.githubusercontent.com/imduffy15/glassma/main/docs/screenshots/players.png",
+        "https://raw.githubusercontent.com/imduffy15/glassma/main/docs/screenshots/glasses.png"
+      ]
     }
-  ]
+  ],
+  "iconURL": "https://raw.githubusercontent.com/imduffy15/glassma/main/ios/GlassMA/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
 }

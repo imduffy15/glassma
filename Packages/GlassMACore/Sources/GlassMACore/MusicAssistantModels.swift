@@ -571,14 +571,36 @@ public enum MaURLHelper {
         return "http://\(trimmed)"
     }
 
-    /// Addresses to try for what the user typed: as given, or with the usual ports filled in.
+    /// Addresses to try for what the user typed: as given, or with the usual scheme and port filled in.
+    /// Only hosts on the local network are tried without encryption, since a sign-in follows;
+    /// anywhere else the user has to type `http://` to accept that.
     public static func candidateURLs(for input: String) -> [String] {
         let typed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !typed.isEmpty else { return [] }
-        let normalized = normalizeHTTPURL(typed)
-        if typed.contains("://") || URLComponents(string: normalized)?.port != nil { return [normalized] }
-        let host = normalized.dropFirst("http://".count)
-        return ["http://\(host):8095", "https://\(host)"]
+        if typed.contains("://") { return [normalizeHTTPURL(typed)] }
+        let plain = normalizeHTTPURL(typed)
+        let secure = "https://" + plain.dropFirst("http://".count)
+        guard let components = URLComponents(string: plain), let host = components.host, isLocalHost(host) else {
+            return [secure]
+        }
+        return components.port == nil ? [secure, plain + ":8095"] : [secure, plain]
+    }
+
+    /// True for names and addresses that only exist on the user's own network.
+    public static func isLocalHost(_ host: String) -> Bool {
+        let host = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if host.contains(":") {
+            return host == "::1" || ["fe8", "fe9", "fea", "feb", "fc", "fd"].contains { host.hasPrefix($0) }
+        }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        let octets = labels.compactMap { UInt8($0) }
+        if labels.count == 4, octets.count == 4 {
+            switch (octets[0], octets[1]) {
+            case (10, _), (127, _), (192, 168), (169, 254), (172, 16...31): return true
+            default: return false
+            }
+        }
+        return labels.count == 1 || [".local", ".lan", ".home.arpa", ".internal"].contains { host.hasSuffix($0) }
     }
 
     public static func webSocketURL(from serverURL: String) -> String {

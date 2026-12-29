@@ -88,11 +88,13 @@ public struct SendspinEndpoint: Equatable, Sendable {
     }
 
     /// The proxy on the Music Assistant address first (works over HTTPS and needs no extra port),
-    /// then the standalone Sendspin port of older servers.
+    /// then the standalone Sendspin port of older servers. That port is unencrypted, so it is never
+    /// a silent fallback for a server the user reaches over HTTPS.
     public static func automatic(serverURL: String, token: String) -> [SendspinEndpoint] {
         var ws = MaURLHelper.webSocketURL(from: serverURL)
         ws.removeLast("/ws".count)
         let proxy = SendspinEndpoint(url: "\(ws)/sendspin", authToken: token)
+        guard ws.hasPrefix("ws://") else { return [proxy] }
         let direct = MaURLHelper.deriveSendspinURL(from: serverURL).map { SendspinEndpoint(url: $0) }
         return [proxy] + (direct.map { [$0] } ?? [])
     }

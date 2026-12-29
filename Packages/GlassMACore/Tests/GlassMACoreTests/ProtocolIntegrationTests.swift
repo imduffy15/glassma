@@ -73,10 +73,22 @@ struct ProtocolIntegrationTests {
     }
 
     @Test func typedAddressesGetTheUsualPorts() {
-        #expect(MaURLHelper.candidateURLs(for: " ma.local ") == ["http://ma.local:8095", "https://ma.local"])
-        #expect(MaURLHelper.candidateURLs(for: "10.0.0.2:9000") == ["http://10.0.0.2:9000"])
+        #expect(MaURLHelper.candidateURLs(for: " ma.local ") == ["https://ma.local", "http://ma.local:8095"])
+        #expect(MaURLHelper.candidateURLs(for: "10.0.0.2:9000") == ["https://10.0.0.2:9000", "http://10.0.0.2:9000"])
         #expect(MaURLHelper.candidateURLs(for: "https://ma.example.com/") == ["https://ma.example.com"])
         #expect(MaURLHelper.candidateURLs(for: "  ").isEmpty)
+    }
+
+    @Test func publicServersAreNeverTriedWithoutEncryption() {
+        #expect(MaURLHelper.candidateURLs(for: "ma.example.com") == ["https://ma.example.com"])
+        #expect(MaURLHelper.candidateURLs(for: "ma.example.com:8095") == ["https://ma.example.com:8095"])
+        #expect(MaURLHelper.candidateURLs(for: "http://ma.example.com") == ["http://ma.example.com"])
+        for host in ["8.8.8.8", "172.32.0.1", "fdic.gov", "10.example.com", "2001:db8::1"] {
+            #expect(!MaURLHelper.isLocalHost(host), "\(host)")
+        }
+        for host in ["homeassistant", "ma.lan", "172.20.1.1", "[fd00::1]", "localhost"] {
+            #expect(MaURLHelper.isLocalHost(host), "\(host)")
+        }
     }
 
     @Test func musicAssistantAuthenticatesReassemblesPartialResultsAndHandlesEvents() async throws {

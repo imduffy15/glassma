@@ -27,9 +27,42 @@ xcodebuild \
   -project ios/GlassMA.xcodeproj \
   -scheme GlassMA \
   -destination 'generic/platform=iOS Simulator' \
-  CODE_SIGNING_ALLOWED=NO \
+  CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
   build
 """
+
+[tasks.test-ios]
+description = "Test glasses setup against Meta's simulated glasses (macOS)"
+depends = ["generate-xcode"]
+run = """
+xcodebuild test \
+  -project ios/GlassMA.xcodeproj \
+  -scheme "GlassMA Dev" \
+  -destination "${DESTINATION:-platform=iOS Simulator,name=iPhone 17 Pro}" \
+  CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
+"""
+
+[tasks.test-ui]
+description = "Walk through the app against a pretend server, saving screenshots to build/ui.xcresult (macOS, needs uv)"
+depends = ["generate-xcode"]
+run = """
+set -euo pipefail
+rm -rf build/ui.xcresult
+uv run ios/UITests/fake_server.py &
+server=$!
+trap 'kill $server' EXIT
+sleep 5
+xcodebuild test \
+  -project ios/GlassMA.xcodeproj \
+  -scheme GlassMA \
+  -destination "${DESTINATION:-platform=iOS Simulator,name=iPhone 17 Pro}" \
+  -resultBundlePath build/ui.xcresult \
+  CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
+"""
+
+[tasks.brand]
+description = "Regenerate the logo and app icons from brand/build.py (macOS, needs Google Chrome)"
+run = "python3 brand/build.py"
 
 [tasks.build-ipa]
 description = "Build an unsigned arm64 GlassMA.ipa for SideStore sideloading (macOS)"

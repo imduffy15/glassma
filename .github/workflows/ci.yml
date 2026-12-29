@@ -35,5 +35,5 @@ jobs:
 
       - name: Parse-check iOS Swift sources and plist/entitlements XML
         run: |
-          mise exec -- swiftc -parse $(find ios/GlassMA -name '*.swift' | sort)
+          mise exec -- swiftc -parse $(find ios/GlassMA Packages/GlassesKit/Sources -name '*.swift' | sort)
           python3 -c "import plistlib; plistlib.load(open('ios/GlassMA/Info.plist', 'rb')); plistlib.load(open('ios/GlassMA/GlassMA.entitlements', 'rb')); print('Plist & entitlements valid XML')"

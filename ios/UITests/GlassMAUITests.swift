@@ -30,25 +30,25 @@ final class GlassMAUITests: XCTestCase {
         capture("03-glasses")
         app.buttons["Not Now"].tap()
 
-        XCTAssertTrue(app.tabBars.buttons["Players"].waitForExistence(timeout: 10))
-        app.tabBars.buttons["Players"].tap()
+        XCTAssertTrue(tab("Players").waitForExistence(timeout: 10))
+        tab("Players").tap()
         XCTAssertTrue(app.staticTexts["Kitchen"].waitForExistence(timeout: 10))
         app.staticTexts["Kitchen"].tap()
-        app.tabBars.buttons["Listen"].tap()
+        tab("Listen").tap()
         XCTAssertTrue(app.staticTexts["Amber Hour"].firstMatch.waitForExistence(timeout: 10))
         try await Task.sleep(for: .seconds(2))
         capture("04-listen")
 
-        app.tabBars.buttons["Library"].tap()
+        tab("Library").tap()
         XCTAssertTrue(app.staticTexts["Morning Walk"].waitForExistence(timeout: 10))
         try await Task.sleep(for: .seconds(2))
         capture("05-library")
 
-        app.tabBars.buttons["Players"].tap()
+        tab("Players").tap()
         XCTAssertTrue(app.staticTexts["Living Room"].waitForExistence(timeout: 10))
         capture("06-players")
 
-        app.tabBars.buttons["Settings"].tap()
+        tab("Settings").tap()
         capture("07-settings")
         app.staticTexts["Server"].tap()
         XCTAssertTrue(app.staticTexts["Version, 2.11.2"].waitForExistence(timeout: 5))
@@ -57,13 +57,16 @@ final class GlassMAUITests: XCTestCase {
         _ = try await URLSession.shared.data(from: XCTUnwrap(URL(string: server + "/drop")))
         try await Task.sleep(for: .seconds(3))
         XCTAssertTrue(app.staticTexts["Version, 2.11.2"].waitForExistence(timeout: 10))
-        app.tabBars.buttons["Listen"].tap()
+        tab("Listen").tap()
         app.buttons["Pause"].tap()
         XCTAssertTrue(app.buttons["Play"].waitForExistence(timeout: 10))
 
-        app.tabBars.buttons["Settings"].tap()
+        tab("Settings").tap()
         app.buttons["Sign Out"].firstMatch.tap()
-        app.buttons.matching(identifier: "Sign Out").allElementsBoundByIndex.last?.tap()
+        // The dialog covers the row, so its button is the only one that can be tapped.
+        try await Task.sleep(for: .seconds(1))
+        let confirm = app.buttons.matching(identifier: "Sign Out").allElementsBoundByIndex.first { $0.isHittable }
+        try XCTUnwrap(confirm).tap()
         XCTAssertTrue(app.buttons["Get Started"].waitForExistence(timeout: 10))
     }
 
@@ -76,6 +79,11 @@ final class GlassMAUITests: XCTestCase {
         field.typeText("nope")
         app.buttons["Use Token"].tap()
         XCTAssertTrue(app.staticTexts["Your sign-in has expired"].waitForExistence(timeout: 10))
+    }
+
+    /// iPad shows the tabs at the top, outside a tab bar element.
+    private func tab(_ name: String) -> XCUIElement {
+        UIDevice.current.userInterfaceIdiom == .pad ? app.buttons[name].firstMatch : app.tabBars.buttons[name]
     }
 
     private func openSignIn() {

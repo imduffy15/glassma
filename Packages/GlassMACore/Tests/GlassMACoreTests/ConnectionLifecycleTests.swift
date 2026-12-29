@@ -227,9 +227,14 @@ struct SignInTests {
 @Suite("Sendspin endpoints")
 struct SendspinEndpointTests {
     @Test func automaticEndpointsPreferTheAuthenticatedProxy() {
-        let endpoints = SendspinEndpoint.automatic(serverURL: "https://ma.example.com/", token: "t")
-        #expect(endpoints.map(\.url) == ["wss://ma.example.com/sendspin", "ws://ma.example.com:8927/sendspin"])
+        let endpoints = SendspinEndpoint.automatic(serverURL: "http://ma.local:8095", token: "t")
+        #expect(endpoints.map(\.url) == ["ws://ma.local:8095/sendspin", "ws://ma.local:8927/sendspin"])
         #expect(endpoints.map(\.authToken) == ["t", nil])
+    }
+
+    @Test func httpsServersNeverFallBackToAnUnencryptedPort() {
+        let endpoints = SendspinEndpoint.automatic(serverURL: "https://ma.example.com/", token: "t")
+        #expect(endpoints.map(\.url) == ["wss://ma.example.com/sendspin"])
     }
 
     @Test func fallsBackToTheDirectPortWhenTheProxyFails() async throws {
