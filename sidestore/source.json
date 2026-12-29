@@ -17,7 +17,7 @@
         {
           "version": "0.1.2",
           "date": "2026-12-29",
-          "localizedDescription": "Initial release with Meta Wearables DAT 1.2.0, Sendspin audio sink, Music Assistant WebSocket client, and hands-free voice commands.",
+          "localizedDescription": "New look, guided glasses setup, Home Assistant sign-in, and connections that recover on their own.",
           "downloadURL": "https://github.com/imduffy15/glassma/releases/latest/download/GlassMA.ipa",
           "minOSVersion": "17.2"
         }
