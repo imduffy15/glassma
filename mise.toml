@@ -48,6 +48,8 @@ xcodebuild \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY="" \
+  META_APP_ID="" \
+  CLIENT_TOKEN="" \
   DEVELOPMENT_TEAM="" \
   build
 cp -R build/DerivedData/Build/Products/Release-iphoneos/GlassMA.app build/ipa-staging/Payload/

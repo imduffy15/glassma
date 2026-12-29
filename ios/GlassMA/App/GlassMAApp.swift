@@ -6,14 +6,20 @@ struct GlassMAApp: App {
     @State private var coordinator: GlassMACoordinator
 
     init() {
+        var configError: String?
         do {
             try Wearables.configure()
         } catch {
+            configError = "Wearables.configure() failed: \(error.localizedDescription)"
             #if DEBUG
-            NSLog("[GlassMA] Wearables.configure() failed: \(error)")
+            NSLog("[GlassMA] \(configError ?? "")")
             #endif
         }
-        self._coordinator = State(wrappedValue: GlassMACoordinator())
+        let coord = GlassMACoordinator()
+        if let configError {
+            coord.wearables.lastError = configError
+        }
+        self._coordinator = State(wrappedValue: coord)
     }
 
     var body: some Scene {

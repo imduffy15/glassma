@@ -1,10 +1,11 @@
 // Meta Wearables Device Access Toolkit (DAT) configuration.
-// In Developer Mode (enabled per-device in the Meta AI app), META_APP_ID and CLIENT_TOKEN
-// can remain 0. Once registered in Wearables Developer Center, set the real values here
-// (or override via an untracked ios/Config/Local.xcconfig).
+// In Developer Mode (enabled per-device in the Meta AI app), leave META_APP_ID,
+// CLIENT_TOKEN, and DEVELOPMENT_TEAM empty so the SDK skips Production App Attest.
+// For Production builds with a paid Apple Developer account, set all three
+// (META_APP_ID, CLIENT_TOKEN, and DEVELOPMENT_TEAM) in an untracked ios/Config/Local.xcconfig.
 
-META_APP_ID = 0
-CLIENT_TOKEN = 0
+META_APP_ID =
+CLIENT_TOKEN =
 DEVELOPMENT_TEAM =
 
 #include? "Local.xcconfig"
