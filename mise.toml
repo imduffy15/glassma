@@ -51,6 +51,8 @@ xcodebuild \
   DEVELOPMENT_TEAM="" \
   build
 cp -R build/DerivedData/Build/Products/Release-iphoneos/GlassMA.app build/ipa-staging/Payload/
+# Meta's SDK binaries ship read-only; sideloading tools must rewrite them to sign.
+chmod -R u+w build/ipa-staging/Payload
 (cd build/ipa-staging && zip -qr ../GlassMA.ipa Payload)
 echo "Built unsigned IPA: build/GlassMA.ipa"
 """

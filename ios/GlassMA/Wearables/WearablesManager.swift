@@ -443,7 +443,7 @@ final class WearablesManager {
                 dragAccumulator = 0
             }
         @unknown default:
-            break
+            Self.logger.info("Ignoring unsupported input event")
         }
     }
 
