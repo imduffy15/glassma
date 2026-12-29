@@ -404,8 +404,6 @@ final class WearablesManager {
             case .down:
                 lastInputLabel = "Nav Down -> Volume -5%"
                 onAction?(.volumeStep(-5))
-            @unknown default:
-                break
             }
         case .capture(let pressType, _, _):
             switch pressType {
@@ -415,8 +413,6 @@ final class WearablesManager {
             case .doublePress:
                 lastInputLabel = "Capture Double Press -> Next Track"
                 onAction?(.nextTrack)
-            @unknown default:
-                break
             }
         case .button:
             lastInputLabel = "Action Button -> Voice Command"
@@ -443,13 +439,9 @@ final class WearablesManager {
                     lastInputLabel = "Temple Drag -> Volume -3%"
                     onAction?(.volumeStep(-3))
                 }
-            case .up, .cancel:
-                dragAccumulator = 0
-            @unknown default:
+            case .up:
                 dragAccumulator = 0
             }
-        @unknown default:
-            break
         }
     }
 
@@ -640,7 +632,7 @@ final class WearablesManager {
     }
 
     func mockHeyMetaLaunch() {
-        mockGlasses?.services.voiceInvocation.simulateLaunchAppAction()
+        _ = mockGlasses?.services.voiceInvocation.simulateLaunchAppAction()
         mockStatusMessage = "Injected Hey Meta LaunchApp"
     }
     #endif

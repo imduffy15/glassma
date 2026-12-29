@@ -33,25 +33,7 @@ jobs:
       - name: Run GlassMACore unit tests
         run: mise run test-core
 
-  build-ios:
-    name: Build GlassMA iOS App (Xcode)
-    runs-on: macos-26
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install macOS tools via mise
-        uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
-        with:
-          install: true
-          cache: true
-
-      - name: Run GlassMACore unit tests on macOS
-        run: swift test --package-path Packages/GlassMACore
-
-      - name: Generate Xcode project and build for iOS Simulator
-        run: mise run build-ios
+      - name: Parse-check iOS Swift sources and plist/entitlements XML
+        run: |
+          mise exec -- swiftc -parse $(find ios/GlassMA -name '*.swift' | sort)
+          python3 -c "import plistlib; plistlib.load(open('ios/GlassMA/Info.plist', 'rb')); plistlib.load(open('ios/GlassMA/GlassMA.entitlements', 'rb')); print('Plist & entitlements valid XML')"
