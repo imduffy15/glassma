@@ -27,7 +27,7 @@ targetTemplates:
       base:
         PRODUCT_NAME: GlassMA
         PRODUCT_MODULE_NAME: GlassMA
-        MARKETING_VERSION: 0.1.1
+        MARKETING_VERSION: 0.1.2
         CURRENT_PROJECT_VERSION: 1
         SWIFT_VERSION: '6.0'
         INFOPLIST_FILE: GlassMA/Info.plist
@@ -43,17 +43,16 @@ targetTemplates:
       - package: GlassesKit
         product: GlassesKit
 targets:
-  # What ships.
   GlassMA:
-    templates: [App]
+    templates:
+      - App
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ie.ianduffy.glassma
         APP_DISPLAY_NAME: GlassMA
-  # Adds Meta's MockDeviceKit. Kept out of the shipping app because it links the camera and speech
-  # recognition APIs, which would need permission texts for features GlassMA doesn't have.
   GlassMA Dev:
-    templates: [App]
+    templates:
+      - App
     settings:
       base:
         PRODUCT_NAME: GlassMA Dev
@@ -69,7 +68,8 @@ targets:
     deploymentTarget: '17.2'
     sources:
       - path: UITests
-        excludes: ['*.py']
+        excludes:
+          - '*.py'
     dependencies:
       - target: GlassMA
     settings:
@@ -99,7 +99,8 @@ schemes:
       targets:
         GlassMA: all
     test:
-      targets: [GlassMAUITests]
+      targets:
+        - GlassMAUITests
     archive:
       config: Release
   GlassMA Dev:
@@ -107,4 +108,5 @@ schemes:
       targets:
         GlassMA Dev: all
     test:
-      targets: [GlassMATests]
+      targets:
+        - GlassMATests
