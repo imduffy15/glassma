@@ -7,6 +7,13 @@ on:
         description: "Optional existing release tag to attach GlassMA.ipa to (e.g. v0.1.1)"
         required: false
         type: string
+  # Called by release-please.yml: releases made with GITHUB_TOKEN don't fire the release event below.
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "Release tag to attach GlassMA.ipa to"
+        required: true
+        type: string
   release:
     types:
       - published
