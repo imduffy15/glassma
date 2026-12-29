@@ -31,6 +31,32 @@ xcodebuild \
   build
 """
 
+[tasks.build-ipa]
+description = "Build an unsigned arm64 GlassMA.ipa for SideStore sideloading (macOS)"
+depends = ["generate-xcode"]
+run = """
+set -euo pipefail
+rm -rf build/ipa-staging build/GlassMA.ipa
+mkdir -p build/ipa-staging/Payload
+xcodebuild \
+  -project ios/GlassMA.xcodeproj \
+  -scheme GlassMA \
+  -configuration Release \
+  -sdk iphoneos \
+  -destination 'generic/platform=iOS' \
+  -derivedDataPath build/DerivedData \
+  CODE_SIGNING_ALLOWED=NO \
+  CODE_SIGNING_REQUIRED=NO \
+  CODE_SIGN_IDENTITY="" \
+  META_APP_ID=0 \
+  CLIENT_TOKEN=0 \
+  DEVELOPMENT_TEAM="" \
+  build
+cp -R build/DerivedData/Build/Products/Release-iphoneos/GlassMA.app build/ipa-staging/Payload/
+(cd build/ipa-staging && zip -qr ../GlassMA.ipa Payload)
+echo "Built unsigned IPA: build/GlassMA.ipa"
+"""
+
 [tasks.audit-workflows]
 description = "Audit GitHub Actions workflows with zizmor"
 run = "zizmor --config .github/zizmor.yml .github/workflows"

@@ -1,0 +1,35 @@
+{
+  "name": "GlassMA",
+  "subtitle": "Music Assistant for Meta Ray-Ban Gen 2",
+  "description": "Connect Meta Ray-Ban Gen 2 glasses to Music Assistant via Sendspin audio streaming, temple controls, and hands-free voice commands.",
+  "website": "https://github.com/imduffy15/glassma",
+  "tintColor": "#38BDF8",
+  "apps": [
+    {
+      "name": "GlassMA",
+      "bundleIdentifier": "ie.ianduffy.glassma",
+      "developerName": "Ian Duffy",
+      "subtitle": "Music Assistant for Meta Ray-Ban Gen 2",
+      "localizedDescription": "Stream synchronized PCM audio from Music Assistant directly to your Meta Ray-Ban Gen 2 glasses via Sendspin, control rooms with temple gestures and hands-free voice commands, and browse your library from iOS.",
+      "tintColor": "#38BDF8",
+      "category": "entertainment",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "date": "2026-12-29",
+          "localizedDescription": "Initial release with Meta Wearables DAT 1.2.0, Sendspin audio sink, Music Assistant WebSocket client, and hands-free voice commands.",
+          "downloadURL": "https://github.com/imduffy15/glassma/releases/latest/download/GlassMA.ipa",
+          "minOSVersion": "17.2"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSBluetoothAlwaysUsageDescription": "Connect to your Meta Ray-Ban Gen 2 glasses for hands-free Music Assistant control and audio streaming.",
+          "NSMicrophoneUsageDescription": "Use microphone access for hands-free Music Assistant voice commands.",
+          "NSLocalNetworkUsageDescription": "Connect to your local Music Assistant and Sendspin servers over Wi-Fi."
+        }
+      }
+    }
+  ]
+}

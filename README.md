@@ -61,7 +61,20 @@ DEVELOPMENT_TEAM = <your 10-character Apple Developer Team ID>
 
 > For local testing with **Developer Mode** enabled in the Meta AI iOS app (`Settings -> Your glasses -> Developer Mode`), `META_APP_ID` and `CLIENT_TOKEN` can remain `0`.
 
-### 4. Generate & open the Xcode project (macOS)
+### 4. Install on iPhone with SideStore (No €99 Apple Developer Fee)
+
+1. Install **SideStore** onto your iPhone once from your Mac using SideStore's installer (`iloader` / AltServer) with a free Apple ID, and install **StosVPN** from the iOS App Store for wireless 7-day auto-refresh.
+2. Enable **Developer Mode** in the Meta AI iOS app (`Settings -> Your glasses -> Developer Mode`).
+3. Build an unsigned `GlassMA.ipa` locally on your Mac in one command:
+
+```bash
+mise run build-ipa
+# Output: build/GlassMA.ipa
+```
+
+4. AirDrop `build/GlassMA.ipa` to your iPhone and open it in **SideStore** (or add the SideStore source URL `https://raw.githubusercontent.com/imduffy15/glassma/main/sidestore/source.json` once a GitHub Release has published `GlassMA.ipa`).
+
+### 5. Or build & run directly in Xcode (macOS)
 
 ```bash
 mise run generate-xcode

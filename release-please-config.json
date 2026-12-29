@@ -12,6 +12,11 @@
           "type": "yaml",
           "path": "ios/project.yml",
           "jsonpath": "$.targets.GlassMA.settings.base.MARKETING_VERSION"
+        },
+        {
+          "type": "json",
+          "path": "sidestore/source.json",
+          "jsonpath": "$.apps[0].versions[0].version"
         }
       ]
     }
