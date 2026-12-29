@@ -5,12 +5,11 @@
 experimental = true
 
 [tools]
-swift = "6.3.3"
+# On Linux, mise installs Swift 6.3.3 for GlassMACore tests; on macOS, Xcode provides Swift + iOS SDK.
+swift = { version = "6.3.3", os = ["linux"] }
 zizmor = "1.33.1"
 gh = "latest"
 xcodegen = { version = "latest", os = ["macos"] }
-swiftlint = { version = "latest", os = ["macos"] }
-swiftformat = { version = "latest", os = ["macos"] }
 
 [tasks.test-core]
 description = "Run GlassMACore Swift Package unit tests (Linux & macOS)"
