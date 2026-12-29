@@ -154,7 +154,7 @@ struct NowPlayingView: View {
             HStack(spacing: 24) {
                 Button { coordinator.toggleShuffle() } label: {
                     Image(systemName: "shuffle")
-                        .foregroundStyle(np?.shuffleEnabled == true ? .cyan : .secondary)
+                        .foregroundStyle(np?.shuffleEnabled == true ? Color.cyan : Color.secondary)
                 }
                 Button { coordinator.previousTrack() } label: {
                     Image(systemName: "backward.fill").font(.title2)
@@ -170,7 +170,7 @@ struct NowPlayingView: View {
                 Button { coordinator.cycleRepeat() } label: {
                     let rep = np?.repeatMode.lowercased() ?? "off"
                     Image(systemName: rep == "one" ? "repeat.1" : "repeat")
-                        .foregroundStyle(rep != "off" ? .cyan : .secondary)
+                        .foregroundStyle(rep != "off" ? Color.cyan : Color.secondary)
                 }
             }
 
@@ -179,7 +179,7 @@ struct NowPlayingView: View {
             HStack(spacing: 10) {
                 Button { coordinator.setMute(!muted) } label: {
                     Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .foregroundStyle(muted ? .secondary : .cyan)
+                        .foregroundStyle(muted ? Color.secondary : Color.cyan)
                 }
                 Slider(
                     value: Binding(

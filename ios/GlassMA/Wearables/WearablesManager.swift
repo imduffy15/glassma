@@ -442,6 +442,8 @@ final class WearablesManager {
             case .up:
                 dragAccumulator = 0
             }
+        @unknown default:
+            break
         }
     }
 

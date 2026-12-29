@@ -66,12 +66,12 @@ struct PlayersView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 Image(systemName: player.playerId.caseInsensitiveCompare(coordinator.settings.sendspinClientId) == .orderedSame ? "eyeglasses" : "hifispeaker.fill")
-                                    .foregroundStyle(isSelected ? .cyan : (player.isPlaying ? .green : .secondary))
+                                    .foregroundStyle(isSelected ? Color.cyan : (player.isPlaying ? Color.green : Color.secondary))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(player.name).font(.subheadline.weight(.semibold))
                                     Text(player.currentMedia?.title ?? "\(player.effectiveState.capitalized) · \(player.provider)")
                                         .font(.caption)
-                                        .foregroundStyle(player.isPlaying ? .green : .secondary)
+                                        .foregroundStyle(player.isPlaying ? Color.green : Color.secondary)
                                         .lineLimit(1)
                                 }
                                 Spacer()
