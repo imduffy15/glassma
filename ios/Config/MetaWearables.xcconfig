@@ -1,0 +1,10 @@
+// Meta Wearables Device Access Toolkit (DAT) configuration.
+// In Developer Mode (enabled per-device in the Meta AI app), META_APP_ID and CLIENT_TOKEN
+// can remain 0. Once registered in Wearables Developer Center, set the real values here
+// (or override via an untracked ios/Config/Local.xcconfig).
+
+META_APP_ID = 0
+CLIENT_TOKEN = 0
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"

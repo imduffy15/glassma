@@ -1,0 +1,12 @@
+.DS_Store
+.build/
+.swiftpm/
+DerivedData/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+ios/GlassMA.xcodeproj/
+ios/Config/Local.xcconfig
+*.ipa
+*.dSYM.zip
+*.dSYM

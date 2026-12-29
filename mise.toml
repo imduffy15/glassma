@@ -1,0 +1,41 @@
+# Managed by mise (https://mise.jdx.dev)
+# Run `mise install` to provision all repository tools reproducibly.
+
+[settings]
+experimental = true
+
+[tools]
+swift = "6.3.3"
+zizmor = "1.33.1"
+gh = "latest"
+xcodegen = { version = "latest", os = ["macos"] }
+swiftlint = { version = "latest", os = ["macos"] }
+swiftformat = { version = "latest", os = ["macos"] }
+
+[tasks.test-core]
+description = "Run GlassMACore Swift Package unit tests (Linux & macOS)"
+run = "swift test --package-path Packages/GlassMACore"
+
+[tasks.generate-xcode]
+description = "Generate GlassMA.xcodeproj from ios/project.yml (macOS)"
+run = "xcodegen generate --spec ios/project.yml"
+
+[tasks.build-ios]
+description = "Build GlassMA for iOS Simulator (macOS)"
+depends = ["generate-xcode"]
+run = """
+xcodebuild \
+  -project ios/GlassMA.xcodeproj \
+  -scheme GlassMA \
+  -destination 'generic/platform=iOS Simulator' \
+  CODE_SIGNING_ALLOWED=NO \
+  build
+"""
+
+[tasks.audit-workflows]
+description = "Audit GitHub Actions workflows with zizmor"
+run = "zizmor --config .github/zizmor.yml .github/workflows"
+
+[tasks.check]
+description = "Run all cross-platform checks (unit tests + workflow security audit)"
+depends = ["test-core", "audit-workflows"]

@@ -1,0 +1,8 @@
+rules:
+  artipacked:
+    config:
+      persist-credentials: true
+  unpinned-uses:
+    config:
+      policies:
+        "*": hash-pin
