@@ -79,6 +79,38 @@ struct ProtocolIntegrationTests {
         #expect(MaURLHelper.candidateURLs(for: "  ").isEmpty)
     }
 
+    @Test func disguisedPublicHostsAreNotLocal() {
+        for host in ["134744072", "0x08080808", "010.8.8.8", "8.8", "0x8.8.8.8", "10.1", "fe8::1", "fc::1",
+                     "::ffff:8.8.8.8", "evil\u{3002}com", "evil.com%2f.local", ""] {
+            #expect(!MaURLHelper.isLocalHost(host), "\(host)")
+        }
+    }
+
+    @Test func schemesAreReadWhateverTheirCase() {
+        #expect(MaURLHelper.candidateURLs(for: "HTTPS://ma.example.com/") == ["https://ma.example.com"])
+        #expect(MaURLHelper.webSocketURL(from: "HTTPS://ma.example.com") == "wss://ma.example.com/ws")
+        #expect(MaURLHelper.candidateURLs(for: "ftp://ma.local").isEmpty)
+    }
+
+    @Test func announcedAddressesAreChecked() {
+        #expect(MaURLHelper.announcedURL("http://10.0.0.2:8095") == "http://10.0.0.2:8095")
+        #expect(MaURLHelper.announcedURL("HTTPS://ma.example.com/") == "https://ma.example.com")
+        for url in ["http://ma.example.com", "https://ma.local@evil.com", "https://evil.com/?ma.local",
+                    "https://evil.com/#ma.local", "https://evil\u{3002}com", "ftp://ma.local", "ma.local", "https://"] {
+            #expect(MaURLHelper.announcedURL(url) == nil, "\(url)")
+        }
+    }
+
+    #if canImport(Darwin)
+    @Test func badCertificatesNeverLeadToAnUnencryptedRetry() {
+        #expect(ConnectionErrorText.isUntrustedCertificate(URLError(.serverCertificateUntrusted)))
+        #expect(ConnectionErrorText.isUntrustedCertificate(URLError(.serverCertificateHasBadDate)))
+        #expect(!ConnectionErrorText.isUntrustedCertificate(URLError(.cannotConnectToHost)))
+        // What an ordinary HTTP server answers to a TLS handshake.
+        #expect(!ConnectionErrorText.isUntrustedCertificate(URLError(.secureConnectionFailed)))
+    }
+    #endif
+
     @Test func publicServersAreNeverTriedWithoutEncryption() {
         #expect(MaURLHelper.candidateURLs(for: "ma.example.com") == ["https://ma.example.com"])
         #expect(MaURLHelper.candidateURLs(for: "ma.example.com:8095") == ["https://ma.example.com:8095"])

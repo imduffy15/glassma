@@ -119,7 +119,7 @@ private struct ServerStep: View {
             Button("Continue") { check([server.url], label: server.url) }
             Button("Cancel", role: .cancel) {}
         } message: { server in
-            Text("\(server.url)\nIt's outside your home network. Only sign in if you recognise the address.")
+            Text("\(server.host)\nIt's outside your home network. Only sign in if you recognise the address.")
         }
         .onAppear {
             if address.isEmpty { address = coordinator.settings.serverURL }
@@ -129,7 +129,9 @@ private struct ServerStep: View {
     }
 
     private func checkAddress() {
-        check(MaURLHelper.candidateURLs(for: address), label: address)
+        let candidates = MaURLHelper.candidateURLs(for: address)
+        errorMessage = candidates.isEmpty ? "Enter an address that starts with https:// or http://." : nil
+        check(candidates, label: address)
     }
 
     private func check(_ candidates: [String], label: String) {
@@ -149,6 +151,7 @@ private struct ServerStep: View {
                 } catch {
                     firstError = firstError ?? error
                     await session.close()
+                    if ConnectionErrorText.isUntrustedCertificate(error) { break }
                 }
             }
             errorMessage = candidates.contains { $0.contains(":8123") }

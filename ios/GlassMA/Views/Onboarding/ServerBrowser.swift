@@ -8,11 +8,10 @@ struct DiscoveredServer: Identifiable, Equatable {
     let name: String
     let url: String
 
+    var host: String { URLComponents(string: url)?.host ?? url }
+
     /// Anyone on the network can announce any address, so one that leads elsewhere needs a second look.
-    var needsConfirmation: Bool {
-        guard let host = URLComponents(string: url)?.host else { return true }
-        return !MaURLHelper.isLocalHost(host)
-    }
+    var needsConfirmation: Bool { !MaURLHelper.isLocalHost(host) }
 }
 
 /// Finds Music Assistant servers announcing `_mass._tcp` on the local network.
@@ -50,9 +49,7 @@ final class ServerBrowser {
 
     /// The server publishes its own address in the TXT record, so there is no need to resolve it.
     private nonisolated static func server(from result: NWBrowser.Result) -> DiscoveredServer? {
-        guard case .bonjour(let txt) = result.metadata, let url = txt["base_url"],
-              let parts = URLComponents(string: url), parts.host?.isEmpty == false,
-              ["http", "https"].contains(parts.scheme?.lowercased())
+        guard case .bonjour(let txt) = result.metadata, let url = txt["base_url"].flatMap(MaURLHelper.announcedURL)
         else { return nil }
         return DiscoveredServer(id: txt["server_id"] ?? url, name: txt["name"] ?? "Music Assistant", url: url)
     }

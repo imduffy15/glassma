@@ -565,8 +565,8 @@ public enum MaURLHelper {
     public static func normalizeHTTPURL(_ raw: String) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while trimmed.hasSuffix("/") { trimmed.removeLast() }
-        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
-            return trimmed
+        for scheme in ["http://", "https://"] where trimmed.lowercased().hasPrefix(scheme) {
+            return scheme + trimmed.dropFirst(scheme.count)
         }
         return "http://\(trimmed)"
     }
@@ -577,7 +577,10 @@ public enum MaURLHelper {
     public static func candidateURLs(for input: String) -> [String] {
         let typed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !typed.isEmpty else { return [] }
-        if typed.contains("://") { return [normalizeHTTPURL(typed)] }
+        if typed.contains("://") {
+            let url = normalizeHTTPURL(typed)
+            return URLComponents(string: url)?.scheme == String(typed.prefix { $0 != ":" }).lowercased() ? [url] : []
+        }
         let plain = normalizeHTTPURL(typed)
         let secure = "https://" + plain.dropFirst("http://".count)
         guard let components = URLComponents(string: plain), let host = components.host, isLocalHost(host) else {
@@ -586,15 +589,32 @@ public enum MaURLHelper {
         return components.port == nil ? [secure, plain + ":8095"] : [secure, plain]
     }
 
-    /// True for names and addresses that only exist on the user's own network.
+    /// The address a server announces over Bonjour, or nil if it shouldn't be offered. Anyone on the network
+    /// can announce anything, so addresses that hide where they lead, or would send a sign-in across the
+    /// internet unencrypted, are refused.
+    public static func announcedURL(_ raw: String) -> String? {
+        guard raw.contains("://"), raw.allSatisfy(\.isASCII), let url = candidateURLs(for: raw).first,
+              let parts = URLComponents(string: url), let host = parts.host, !host.isEmpty,
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+              parts.scheme == "https" || isLocalHost(host)
+        else { return nil }
+        return url
+    }
+
+    /// True for names and addresses that only exist on the user's own network. Anything unusual counts as
+    /// public: resolvers also read `134744072`, `0x8.8.8.8` and `010.8.8.8` as addresses, and some Unicode as dots.
     public static func isLocalHost(_ host: String) -> Bool {
         let host = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         if host.contains(":") {
-            return host == "::1" || ["fe8", "fe9", "fea", "feb", "fc", "fd"].contains { host.hasPrefix($0) }
+            let first = host.prefix { $0 != ":" }
+            return host == "::1" || first.count == 4 && ["fe8", "fe9", "fea", "feb", "fc", "fd"].contains { first.hasPrefix($0) }
         }
+        guard host.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-._".contains($0)) }) else { return false }
         let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-        let octets = labels.compactMap { UInt8($0) }
-        if labels.count == 4, octets.count == 4 {
+        guard let last = labels.last, !last.isEmpty else { return false }
+        if last.allSatisfy(\.isNumber) || last.hasPrefix("0x") {
+            let octets = labels.compactMap { label in UInt8(label).flatMap { String($0) == label ? $0 : nil } }
+            guard labels.count == 4, octets.count == 4 else { return false }
             switch (octets[0], octets[1]) {
             case (10, _), (127, _), (192, 168), (169, 254), (172, 16...31): return true
             default: return false

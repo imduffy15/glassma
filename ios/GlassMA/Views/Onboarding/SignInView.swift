@@ -21,6 +21,11 @@ struct SignInView: View {
 
     private var browserProviders: [MaAuthProvider] { providers?.filter(\.requiresRedirect) ?? [] }
 
+    private var destination: String {
+        let host = URLComponents(string: serverURL)?.host ?? serverURL
+        return serverURL.hasPrefix("https://") ? host : "\(host) · This connection isn't encrypted."
+    }
+
     var body: some View {
         Form {
             if let errorMessage {
@@ -69,6 +74,8 @@ struct SignInView: View {
                         Button("Use Token", action: signInWithToken)
                             .disabled(token.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
+                } footer: {
+                    Text(destination)
                 }
             }
         }

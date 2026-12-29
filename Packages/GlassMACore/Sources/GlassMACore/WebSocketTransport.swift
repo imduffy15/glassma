@@ -87,6 +87,19 @@ private final class Flag: @unchecked Sendable {
 
 /// Turns low-level socket errors into text a listener can act on.
 public enum ConnectionErrorText {
+    /// The server spoke TLS but couldn't prove who it is, so retrying without encryption isn't safe.
+    public static func isUntrustedCertificate(_ error: Error) -> Bool {
+        #if canImport(Darwin)
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && [
+            NSURLErrorServerCertificateHasBadDate, NSURLErrorServerCertificateUntrusted,
+            NSURLErrorServerCertificateHasUnknownRoot, NSURLErrorServerCertificateNotYetValid,
+        ].contains(ns.code)
+        #else
+        return false
+        #endif
+    }
+
     public static func describe(_ error: Error) -> String {
         if case TransportError.timeout = error { return "The server didn't respond" }
         if case TransportError.closed = error { return "Connection lost" }
